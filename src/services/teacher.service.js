@@ -9,7 +9,8 @@
  * HOW:
  * Validate teacher authority, generate unsaved drafts with Groq, and only
  * persist approved learning content and blocks when the teacher explicitly
- * approves the draft.
+ * approves the draft. Read existing work timestamps for teacher roster filters
+ * without changing qualification evidence or using account activity dates.
  */
 const { missionDisplayName, missionName } = require("./missionNaming.service");
 const { normalizeQuestionImage, normalizeMissionPictures, assertPictureBudget } = require("./questionImage.service");
@@ -21,6 +22,8 @@ const Criterion = require("../models/Criterion");
 const LearningContent = require("../models/LearningContent");
 const Mission = require("../models/Mission");
 const ResultPackage = require("../models/ResultPackage");
+const MissionWorkDraft = require("../models/MissionWorkDraft");
+const CriterionReportDraft = require("../models/CriterionReportDraft");
 const SessionCoverAssignment = require("../models/SessionCoverAssignment");
 const SessionLog = require("../models/SessionLog");
 const StudentProgress = require("../models/StudentProgress");
@@ -2923,11 +2926,9 @@ async function assertTeacherOwnsStudent(teacherId, studentId) {
     ? teacher.assignedStudents.map((value) => String(value || "").trim())
     : [];
 
-  // WHY: Teacher timetable editing must stay scoped to the teacher's own
-  // caseload so clicking around the calendar never mutates another teacher's
-  // student by accident.
+  // WHY: Teacher reads and edits must stay scoped to the teacher's own caseload.
   if (!assignedStudentIds.includes(String(studentId))) {
-    throw createError(403, "Teachers can only edit timetable slots for assigned students.");
+    throw createError(403, "Teachers can only access assigned students.");
   }
 
   return teacher;
@@ -2942,6 +2943,56 @@ function serializeTimetableEntry(entry) {
     morningTeacher: entry.morningTeacherId || null,
     afternoonTeacher: entry.afternoonTeacherId || null,
   };
+}
+
+async function getStudentWorkUpdates({ teacherId, studentId }) {
+  const teacher = await assertTeacherOwnsStudent(teacherId, studentId);
+  const subjectIds = await resolveTeacherSubjectIdsForStudent({
+    teacher, teacherId, studentId,
+  });
+  // WHY: Activity metadata uses the same current-work and timetable boundaries
+  // as teacher reports. Account/profile updates are not learning updates.
+  const missions = await Mission.find({
+    studentId, subjectId: { $in: subjectIds },
+    isArchived: { $ne: true },
+    evidenceCurrentExcluded: { $ne: true },
+    "taskCodes.0": { $exists: true },
+    $or: [
+      { status: "published" },
+      { status: { $exists: false } },
+      { status: "draft", createdBy: teacherId },
+    ],
+  }).select("_id subjectId createdAt updatedAt latestResultPackageId").lean();
+  const [results, workDrafts, reportDrafts] = await Promise.all([
+    ResultPackage.find({ studentId, subjectId: { $in: subjectIds },
+      _id: { $in: missions.map(mission => mission.latestResultPackageId).filter(Boolean) },
+    }).select("subjectId updatedAt createdAt meta.submitTime").lean(),
+    MissionWorkDraft.find({ studentId, subjectId: { $in: subjectIds },
+      missionId: { $in: missions.map(mission => mission._id) } })
+      .select("subjectId updatedAt").lean(),
+    CriterionReportDraft.find({ studentId, subjectId: { $in: subjectIds } })
+      .select("subjectId updatedAt").lean(),
+  ]);
+  const updates = {};
+  const londonDate = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit",
+  });
+  for (const row of [...missions, ...results, ...workDrafts, ...reportDrafts]) {
+    const date = new Date(row.updatedAt || row.meta?.submitTime || row.createdAt || NaN);
+    if (!Number.isFinite(date.getTime())) continue;
+    const key = String(row.subjectId);
+    if (!updates[key] || date > new Date(updates[key].latestWorkUpdatedAt)) {
+      // WHY: BST can move a late UTC save into the next UK reporting term.
+      const parts = londonDate.formatToParts(date);
+      const part = type => parts.find(item => item.type === type).value;
+      updates[key] = {
+        latestWorkUpdatedAt: date.toISOString(),
+        latestWorkUpdatedOn: `${part("year")}-${part("month")}-${part("day")}`,
+      };
+    }
+  }
+  // WHY: Sorting/filtering is read-only and must never award XP or alter passes.
+  return updates;
 }
 
 async function updateTimetableSlot({ teacherId, studentId, payload }) {
@@ -4615,6 +4666,7 @@ async function reextractMissionSource(teacherId, missionId) {
 }
 
 module.exports = {
+  getStudentWorkUpdates,
   createStudent,
   updateStudentYearGroup,
   listStudents,

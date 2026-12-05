@@ -9,7 +9,8 @@
  * HOW:
  * Delegate request payloads to teacher.service and return stable JSON
  * responses for the frontend, plus aggregate SessionLog metrics directly for
- * teacher analytics views.
+ * teacher analytics views. Attach authorized work activity metadata to the
+ * existing certification response for presentation-only roster filters.
  */
 const mongoose = require("mongoose");
 const SessionLog = require("../models/SessionLog");
@@ -766,6 +767,10 @@ async function getStudentCertification(
   next,
 ) {
   try {
+    const updates = await teacherService.getStudentWorkUpdates({
+      teacherId: req.user.id,
+      studentId: req.params.id,
+    });
     const certifications =
       await subjectCertificationService.getStudentCertificationSummaries(
         {
@@ -773,7 +778,12 @@ async function getStudentCertification(
           applyAwards: true,
         },
       );
-    res.json({ certifications });
+    res.json({
+      certifications: certifications.map(summary => ({
+        ...summary,
+        ...updates[summary.subjectId],
+      })),
+    });
   } catch (error) {
     next(error);
   }
