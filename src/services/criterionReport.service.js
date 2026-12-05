@@ -892,6 +892,9 @@ function objectiveLine(item) {
 
 function buildCriterionReportPdf(report, options = {}) {
   const copyType = normalizeReportCopyType(options.copyType);
+  // WHY: The student-list teacher download reuses this exact report renderer
+  // for every authorized criterion, preserving scores and pending states.
+  const reports = options.reports || [report];
   return new Promise((resolve, reject) => {
     const reportTitle = String(report.title || "Report")
       .trim()
@@ -968,7 +971,8 @@ function buildCriterionReportPdf(report, options = {}) {
       }
       doc.end();
     };
-    const titleBand = () => {
+    const titleBand = (report) => {
+      const reportTitle = String(report.title || "Report").trim().replace(/\bDraft Report\b/gi, "Report");
       const y = doc.y;
       const height = 88;
       doc.save()
@@ -1163,153 +1167,159 @@ function buildCriterionReportPdf(report, options = {}) {
       }
     };
 
-    titleBand();
-    panel(
-      "Learning objective",
-      report.criterionWording,
-      report.criterionWordingAvailable ? "blue" : "amber",
-      "Learning objective not added yet.",
-    );
+    for (let reportIndex = 0; reportIndex < reports.length; reportIndex += 1) {
+      const report = reports[reportIndex];
+      if (reportIndex > 0) doc.addPage();
+      titleBand(report);
+      if (options.downloadedOn) {
+        panel("Report details", [report.subject?.name, report.unit?.unitNumber ? `Unit ${report.unit.unitNumber}` : "Unit not assigned", report.unit?.title, `Downloaded: ${options.downloadedOn} (Europe/London)`].filter(Boolean).join(" | "), "neutral");
+      }
+      panel(
+        "Learning objective",
+        report.criterionWording,
+        report.criterionWordingAvailable ? "blue" : "amber",
+        "Learning objective not added yet.",
+      );
 
-    if (copyType === "student") {
-      sectionHeading("Uploaded question evidence");
+      if (copyType === "student") {
+        sectionHeading("Uploaded question evidence");
+        renderEvidenceFiles(report.q5.questionEvidenceFiles);
+        renderEvidenceFiles(report.q8.questionEvidenceFiles);
+        renderEvidenceFiles(report.assessmentA.questionEvidenceFiles);
+        renderEvidenceFiles(report.assessmentB.questionEvidenceFiles);
+        sectionHeading("Essay Builder");
+        panel("Question", report.essay.question, "neutral", "Question unavailable");
+        panel("Your answer - exactly as submitted", report.essay.finalEssayText, "blue", "Pending");
+        panel(
+          "Teacher comment",
+          teacherComment(report.essay.teacherComment, report.essay.nextTime),
+          "green",
+        );
+
+        const studentQuestionHeight = (question) => 25 +
+          panelHeight(question.prompt, "Question unavailable") +
+          panelHeight(question.studentAnswer, "Pending") +
+          panelHeight(question.teacherComment, "No teacher comment added yet.");
+        // WHY: Start the student Theory section on a page that can keep the
+        // heading with at least one complete question and its feedback.
+        ensureSpace(25 + studentQuestionHeight(report.theory.questions[0] || {}));
+        sectionHeading("Theory");
+        for (const question of report.theory.questions) {
+          ensureSpace(studentQuestionHeight(question));
+          sectionHeading(`Question ${question.questionIndex + 1}`);
+          panel("Question", question.prompt, "neutral", "Question unavailable");
+          panel("Your answer - exactly as submitted", question.studentAnswer, "blue", "Pending");
+          renderEvidenceFiles(question.evidenceFiles);
+          panel("Teacher comment", question.teacherComment, "green", "No teacher comment added yet.");
+        }
+        continue;
+      }
+
+      sectionHeading("Results overview");
+      metricPair([
+        { label: report.q5.label, value: objectiveLine(report.q5) },
+        { label: report.q8.label, value: objectiveLine(report.q8) },
+      ]);
       renderEvidenceFiles(report.q5.questionEvidenceFiles);
       renderEvidenceFiles(report.q8.questionEvidenceFiles);
-      renderEvidenceFiles(report.assessmentA.questionEvidenceFiles);
-      renderEvidenceFiles(report.assessmentB.questionEvidenceFiles);
-      sectionHeading("Essay Builder");
-      panel("Question", report.essay.question, "neutral", "Question unavailable");
-      panel("Your answer - exactly as submitted", report.essay.finalEssayText, "blue", "Pending");
-      panel(
-        "Teacher comment",
-        teacherComment(report.essay.teacherComment, report.essay.nextTime),
-        "green",
-      );
 
-      const studentQuestionHeight = (question) => 25 +
-        panelHeight(question.prompt, "Question unavailable") +
-        panelHeight(question.studentAnswer, "Pending") +
-        panelHeight(question.teacherComment, "No teacher comment added yet.");
-      // WHY: Start the student Theory section on a page that can keep the
-      // heading with at least one complete question and its feedback.
-      ensureSpace(25 + studentQuestionHeight(report.theory.questions[0] || {}));
-      sectionHeading("Theory");
-      for (const question of report.theory.questions) {
-        ensureSpace(studentQuestionHeight(question));
-        sectionHeading(`Question ${question.questionIndex + 1}`);
-        panel("Question", question.prompt, "neutral", "Question unavailable");
-        panel("Your answer - exactly as submitted", question.studentAnswer, "blue", "Pending");
-        renderEvidenceFiles(question.evidenceFiles);
-        panel("Teacher comment", question.teacherComment, "green", "No teacher comment added yet.");
-      }
-      finish();
-      return;
-    }
-
-    sectionHeading("Results overview");
-    metricPair([
-      { label: report.q5.label, value: objectiveLine(report.q5) },
-      { label: report.q8.label, value: objectiveLine(report.q8) },
-    ]);
-    renderEvidenceFiles(report.q5.questionEvidenceFiles);
-    renderEvidenceFiles(report.q8.questionEvidenceFiles);
-
-    sectionHeading("Essay evidence");
-    panel("Question / teacher note", report.essay.question, "neutral", "Question unavailable");
-    panel("Student essay - exactly as submitted", report.essay.finalEssayText, "blue", "Pending");
-    metricPair([
-      {
-        label: "Original score",
-        value: report.essay.status === "scored"
-          ? `${report.essay.scoreCorrect}/${report.essay.scoreTotal} - ${formatPercent(report.essay.percent)}`
-          : "Pending",
-      },
-      { label: "Evidence state", value: report.essay.status === "scored" ? "Scored" : "Pending" },
-    ]);
-    panel(
-      "Teacher feedback",
-      teacherComment(report.essay.teacherComment, report.essay.nextTime),
-      "green",
-      "No teacher feedback added yet.",
-    );
-
-    sectionHeading("Theory evidence");
-    panel(
-      "Theory result",
-      report.theory.status === "scored"
-        ? `${formatPercent(report.theory.percent)} - ${report.theory.passed ? "Passed" : "Not yet passed"}`
-        : "Pending",
-      report.theory.passed ? "green" : "amber",
-    );
-    for (const question of report.theory.questions) {
-      // WHY: A teacher should review one question, answer, score, and comment
-      // as a single evidence block rather than chase feedback onto a new page.
-      ensureSpace(
-        25 +
-        panelHeight(question.prompt, "Question unavailable") +
-        panelHeight(question.studentAnswer, "Pending") +
-        71 +
-        panelHeight(question.teacherComment, "No teacher comment added yet."),
-      );
-      sectionHeading(`Theory question ${question.questionIndex + 1}`);
-      panel("Exact question asked", question.prompt, "neutral", "Question unavailable");
-      panel("Student answer - exactly as submitted", question.studentAnswer, "blue", "Pending");
-      renderEvidenceFiles(question.evidenceFiles);
+      sectionHeading("Essay evidence");
+      panel("Question / teacher note", report.essay.question, "neutral", "Question unavailable");
+      panel("Student essay - exactly as submitted", report.essay.finalEssayText, "blue", "Pending");
       metricPair([
         {
-          label: "Original teacher score",
-          value: question.originalTeacherScore === null
-            ? "Pending"
-            : `${question.originalTeacherScore}/100`,
+          label: "Original score",
+          value: report.essay.status === "scored"
+            ? `${report.essay.scoreCorrect}/${report.essay.scoreTotal} - ${formatPercent(report.essay.percent)}`
+            : "Pending",
         },
-        { label: "Question", value: `${question.questionIndex + 1} of ${report.theory.questions.length}` },
+        { label: "Evidence state", value: report.essay.status === "scored" ? "Scored" : "Pending" },
       ]);
-      panel("Teacher comment", question.teacherComment, "green", "No teacher comment added yet.");
+      panel(
+        "Teacher feedback",
+        teacherComment(report.essay.teacherComment, report.essay.nextTime),
+        "green",
+        "No teacher feedback added yet.",
+      );
+
+      sectionHeading("Theory evidence");
+      panel(
+        "Theory result",
+        report.theory.status === "scored"
+          ? `${formatPercent(report.theory.percent)} - ${report.theory.passed ? "Passed" : "Not yet passed"}`
+          : "Pending",
+        report.theory.passed ? "green" : "amber",
+      );
+      for (const question of report.theory.questions) {
+        // WHY: A teacher should review one question, answer, score, and comment
+        // as a single evidence block rather than chase feedback onto a new page.
+        ensureSpace(
+          25 +
+          panelHeight(question.prompt, "Question unavailable") +
+          panelHeight(question.studentAnswer, "Pending") +
+          71 +
+          panelHeight(question.teacherComment, "No teacher comment added yet."),
+        );
+        sectionHeading(`Theory question ${question.questionIndex + 1}`);
+        panel("Exact question asked", question.prompt, "neutral", "Question unavailable");
+        panel("Student answer - exactly as submitted", question.studentAnswer, "blue", "Pending");
+        renderEvidenceFiles(question.evidenceFiles);
+        metricPair([
+          {
+            label: "Original teacher score",
+            value: question.originalTeacherScore === null
+              ? "Pending"
+              : `${question.originalTeacherScore}/100`,
+          },
+          { label: "Question", value: `${question.questionIndex + 1} of ${report.theory.questions.length}` },
+        ]);
+        panel("Teacher comment", question.teacherComment, "green", "No teacher comment added yet.");
+      }
+
+      ensureSpace(96);
+      sectionHeading("Assessment evidence");
+      metricPair([
+        { label: report.assessmentA.label, value: objectiveLine(report.assessmentA) },
+        {
+          label: `${report.assessmentB.label} (optional)`,
+          value: report.assessmentB.status === "not_created"
+            ? "Not created"
+            : objectiveLine(report.assessmentB),
+        },
+      ]);
+      renderEvidenceFiles(report.assessmentA.questionEvidenceFiles);
+      renderEvidenceFiles(report.assessmentB.questionEvidenceFiles);
+
+      // WHY: Keep the complete weighted table and final status together so a
+      // reader never has to interpret continuation rows without their headers.
+      ensureSpace(430);
+      sectionHeading(`${report.taskCode} score calculation`);
+      const columnWidths = [contentWidth * 0.39, contentWidth * 0.19, contentWidth * 0.18, contentWidth * 0.24];
+      tableRow(["Evidence", "Result", "Weight", "Contribution"], columnWidths, true);
+      for (const row of report.calculation.rows) {
+        tableRow([
+          row.label,
+          formatPercent(row.percent),
+          `${row.weightPercent}%`,
+          row.contribution === null ? "Pending" : row.contribution.toFixed(2),
+        ], columnWidths);
+      }
+      panel(
+        `Overall ${report.taskCode} score`,
+        report.calculation.status === "pending"
+          ? `Pending - current secured contribution: ${report.calculation.securedContribution.toFixed(2)} / 100`
+          : formatPercent(report.calculation.overallPercent),
+        report.calculation.status === "pending" ? "amber" : "blue",
+      );
+
+      sectionHeading(`Final ${report.taskCode} status`);
+      panel(
+        report.criterionStatus.passed ? "Passed" : "Not yet achieved",
+        report.criterionStatus.reason,
+        report.criterionStatus.passed ? "green" : "amber",
+        "Status detail unavailable.",
+      );
     }
-
-    ensureSpace(96);
-    sectionHeading("Assessment evidence");
-    metricPair([
-      { label: report.assessmentA.label, value: objectiveLine(report.assessmentA) },
-      {
-        label: `${report.assessmentB.label} (optional)`,
-        value: report.assessmentB.status === "not_created"
-          ? "Not created"
-          : objectiveLine(report.assessmentB),
-      },
-    ]);
-    renderEvidenceFiles(report.assessmentA.questionEvidenceFiles);
-    renderEvidenceFiles(report.assessmentB.questionEvidenceFiles);
-
-    // WHY: Keep the complete weighted table and final status together so a
-    // reader never has to interpret continuation rows without their headers.
-    ensureSpace(430);
-    sectionHeading(`${report.taskCode} score calculation`);
-    const columnWidths = [contentWidth * 0.39, contentWidth * 0.19, contentWidth * 0.18, contentWidth * 0.24];
-    tableRow(["Evidence", "Result", "Weight", "Contribution"], columnWidths, true);
-    for (const row of report.calculation.rows) {
-      tableRow([
-        row.label,
-        formatPercent(row.percent),
-        `${row.weightPercent}%`,
-        row.contribution === null ? "Pending" : row.contribution.toFixed(2),
-      ], columnWidths);
-    }
-    panel(
-      `Overall ${report.taskCode} score`,
-      report.calculation.status === "pending"
-        ? `Pending - current secured contribution: ${report.calculation.securedContribution.toFixed(2)} / 100`
-        : formatPercent(report.calculation.overallPercent),
-      report.calculation.status === "pending" ? "amber" : "blue",
-    );
-
-    sectionHeading(`Final ${report.taskCode} status`);
-    panel(
-      report.criterionStatus.passed ? "Passed" : "Not yet achieved",
-      report.criterionStatus.reason,
-      report.criterionStatus.passed ? "green" : "amber",
-      "Status detail unavailable.",
-    );
     finish();
   });
 }

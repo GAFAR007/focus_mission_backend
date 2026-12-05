@@ -149,7 +149,7 @@ test('authenticated export isolates assigned students, subjects, schools and uni
     }
     await t.test('requires signed-in teacher and a valid, assigned, same-school student', async () => {
       for (const [id,user,status] of [[f.student._id,null,401],[f.student._id,f.student,403],['invalid',f.teacher,422],[f.other._id,f.teacher,403],[foreignStudent._id,f.teacher,403]]) {
-        for (const resource of ['consolidation.pptx','task-focus-work.zip']) {
+        for (const resource of ['consolidation.pptx','task-focus-work.zip','teacher-copy.pdf']) {
           const response = await request(id,user,resource);
           assert.equal(response.status,status,await response.text());
         }
@@ -164,6 +164,7 @@ test('authenticated export isolates assigned students, subjects, schools and uni
       const zip = await JSZip.loadAsync(Buffer.from(await response.arrayBuffer()));
       const pages = await Promise.all(Object.keys(zip.files).filter(name => /^ppt\/slides\/slide\d+\.xml$/.test(name)).map(name => zip.file(name).async('string')));
       const text = pages.join('\n');
+      assert.ok(text.includes('Student copy'));assert.ok(text.includes('My improved answer (editable)'));
       for (const expected of ['Exact Unit 11 student answer.','Exact Unit 12 student answer.','Saved Unit 11 feedback.','Submitted Unit 12 teaching snapshot','Original theory answer 1','Submitted theory learning 1','Original theory answer 2','Actual question 2 feedback']) assert.ok(text.includes(expected), expected);
       assert.ok(!text.includes('Actual Unit 11 teaching'));
       assert.ok(!text.includes('Current learning'));
@@ -173,6 +174,21 @@ test('authenticated export isolates assigned students, subjects, schools and uni
       for(const number of [11,12]) assert.ok(relationships.includes(`https://example.org/unit${number}`), 'Saved mission references reach the downloadable PowerPoint');
       const after = await scoped(async () => ({ users: await User.find().lean(), missions: await Mission.find().lean(), results: await ResultPackage.find().lean() }));
       assert.deepEqual(after,before);
+    });
+    await t.test('teacher copy is a static PDF covering both exact units without changing records', async () => {
+      const response=await request(f.student._id,f.teacher,'teacher-copy.pdf');
+      assert.equal(response.status,200,await response.clone().text());
+      assert.equal(response.headers.get('content-type'),'application/pdf');
+      assert.match(response.headers.get('cache-control'),/no-store/);
+      const bytes=Buffer.from(await response.arrayBuffer());
+      assert.ok(bytes.subarray(0,5).equals(Buffer.from('%PDF-')));
+      assert.ok(!bytes.includes(Buffer.from('/AcroForm')));
+      const { PDFParse }=require('pdf-parse');const parser=new PDFParse({data:bytes});
+      let text;try{text=(await parser.getText()).text;}finally{await parser.destroy();}
+      for(const expected of ['Teacher copy','Business Online','Business Growth','Exact Unit 11 student answer.','Exact Unit 12 student answer.','Saved Unit 11 feedback.','Original theory answer 1','Downloaded:']) assert.ok(text.includes(expected),expected);
+      assert.ok(!text.includes('Hidden Subject'));
+      assert.deepEqual(await scoped(async()=>({users:await User.find().lean(),missions:await Mission.find().lean(),results:await ResultPackage.find().lean()})),before);
+      if(process.env.FOCUS_TEACHER_PDF_SAMPLE_PATH) await require('node:fs/promises').writeFile(process.env.FOCUS_TEACHER_PDF_SAMPLE_PATH,bytes);
     });
     await t.test('PDF ZIP includes dated unit roots, exact folder names, PDFs, both assessments and original uploads without writes',async()=>{
       const response=await request(f.student._id,f.teacher,'task-focus-work.zip');

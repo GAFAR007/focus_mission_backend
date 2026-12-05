@@ -1,5 +1,5 @@
 /**
- * WHAT: Downloads a student's unit-based Task Focus reports and evidence as ZIP.
+ * WHAT: Downloads a student's Task Focus teacher PDF or unit-based evidence ZIP.
  * WHY: Teachers need dated, auditable PDF folders without mixing repeated task
  * codes across units, changing results, or exporting another teacher's work.
  * HOW: Reuse the authorized portfolio loader and existing PDF renderers; package
@@ -176,4 +176,14 @@ async function exportStudentWorkArchive({ teacherId, studentId }) {
   const portfolio = await loadStudentPortfolio({ teacherId, studentId });
   return buildStudentWorkArchive(portfolio, { teacherId });
 }
-module.exports = { MIME, STAGES, safePart, safeFileName, londonDate, buildOverviewPdf, loadCurrentEvidence, buildStudentWorkArchive, exportStudentWorkArchive };
+async function exportStudentTeacherPdf({ teacherId, studentId }) {
+  // WHY: Reuse the same authorized, unit-scoped portfolio as PPTX and ZIP.
+  // A teacher copy is a static PDF with no editable answer fields.
+  const portfolio = await loadStudentPortfolio({ teacherId, studentId });
+  if (!portfolio.reports.length) throw failure(404, 'No Task Focus reports are available for this student yet.', 'WORK_ARCHIVE_EMPTY');
+  const downloadedOn = londonDate(new Date());
+  return { bytes: await buildCriterionReportPdf(portfolio.reports[0], {
+    copyType: 'teacher', reports: portfolio.reports, downloadedOn,
+  }), fileName: `${safePart(portfolio.student.name, 80)}-Teacher-copy-${downloadedOn}.pdf`, mimeType: 'application/pdf' };
+}
+module.exports = { exportStudentTeacherPdf, MIME, STAGES, safePart, safeFileName, londonDate, buildOverviewPdf, loadCurrentEvidence, buildStudentWorkArchive, exportStudentWorkArchive };

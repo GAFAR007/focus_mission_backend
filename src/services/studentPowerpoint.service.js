@@ -392,6 +392,6 @@ async function exportOwnStudentPowerpoint({ studentId, resultPackageId }) {
 
 async function exportStudentPowerpoint(args) {
   const portfolio = await loadStudentPortfolio(args);
-  return { bytes: await buildStudentPowerpoint(portfolio), fileName: `${portfolio.student.name}-Consolidation.pptx`.replace(/[^a-z0-9.-]+/gi, '-'), mimeType: MIME };
+  return { bytes: await buildStudentPowerpoint({ ...portfolio, copyLabel: 'Student copy' }), fileName: `${portfolio.student.name}-Student-copy.pptx`.replace(/[^a-z0-9.-]+/gi, '-'), mimeType: MIME };
 }
 module.exports = { exportCriterionStudentPowerpoint, exportOwnStudentPowerpoint, resultPortfolio, MIME, sortCodes, splitText, learnFirstText, feedbackSection, portfolioSlides, loadStudentPortfolio, buildStudentPowerpoint, exportStudentPowerpoint };

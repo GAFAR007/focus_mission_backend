@@ -184,6 +184,11 @@ router.get("/students/:id/consolidation.pptx", [
   param("id").isMongoId().withMessage("Valid student id is required."), validateRequest,
 ], teacherController.exportStudentPowerpoint);
 
+// WHY: The non-editable teacher copy retains the assigned-student boundary.
+router.get("/students/:id/teacher-copy.pdf", [
+  param("id").isMongoId().withMessage("Valid student id is required."), validateRequest,
+], teacherController.exportStudentTeacherPdf);
+
 // WHY: Exports retain the same teacher/school boundary as the report screen.
 router.get("/students/:id/task-focus-work.zip", [
   param("id").isMongoId().withMessage("Valid student id is required."), validateRequest,

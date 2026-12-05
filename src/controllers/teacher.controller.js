@@ -209,6 +209,18 @@ async function exportStudentWorkArchive(req, res, next) {
   } catch (error) { next(error); }
 }
 
+async function exportStudentTeacherPdf(req, res, next) {
+  try {
+    const exported = await studentWorkArchiveService.exportStudentTeacherPdf({
+      teacherId: req.user.id, studentId: req.params.id,
+    });
+    res.setHeader('Content-Type', exported.mimeType);
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.fileName.replace(/[^a-z0-9.-]+/gi, '-')}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(exported.bytes);
+  } catch (error) { next(error); }
+}
+
 async function saveReportUnitNumber(req, res, next) {
   try {
     res.json(await criterionReportService.saveReportUnitNumber({
@@ -1077,6 +1089,7 @@ async function removeQuestionReference(req, res, next) {
 }
 
 module.exports = {
+  exportStudentTeacherPdf,
   exportCriterionStudentPowerpoint,
   getQuestionReference, addQuestionReference, removeQuestionReference,
   getEssayContext,
