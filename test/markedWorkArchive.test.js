@@ -127,8 +127,15 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
       return fetch(`http://127.0.0.1:${server.address().port}/api/${path}`,{method,headers:{...(user?{Authorization:`Bearer ${jwt.sign({sub:String(user._id),role:user.role},process.env.JWT_SECRET||'development-secret')}`} : {}),'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
     }
     const opts=`teacher/students/${f.student._id}/marked-work-options`;
+    const calendarPath='teacher/school-reporting-calendars';
     const url=(halfTerm='Autumn 1',unit=f.unit._id,revision=1)=>`teacher/students/${f.student._id}/marked-task-focus-work.zip?${new URLSearchParams({unitId:String(unit),academicYear:'2026-2027',halfTerm,calendarRevision:revision})}`;
     await t.test('empty calendar stays unconfigured and only management may save exact dates',async()=>{
+      const empty=await request(f.teacher,calendarPath);
+      assert.equal(empty.status,200);
+      assert.equal(empty.headers.get('cache-control'),'private, no-store');
+      assert.deepEqual((await empty.json()).calendars,[]);
+      assert.equal((await request(null,calendarPath)).status,401);
+      assert.equal((await request(f.student,calendarPath)).status,403);
       assert.deepEqual((await (await request(f.teacher,opts)).json()).calendars,[]);
       assert.equal((await request(f.teacher,url())).status,409);
       const body={expectedRevision:0,halfTerms:periods};
@@ -139,9 +146,15 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
       assert.equal((await request(f.manager,'management/school-reporting-calendars/2026-2027','PUT',body)).status,409);
       const options=await (await request(f.teacher,opts)).json();
       assert.deepEqual(options.units.map(u=>u.unitNumber),[11,12]);assert.deepEqual(options.calendars[0].halfTerms.map(p=>p.name),calendars.HALF_TERMS);
+      const ownCalendar=await request(f.teacher,`${calendarPath}?schoolId=${new mongoose.Types.ObjectId()}`);
+      assert.equal(ownCalendar.status,200);
+      assert.deepEqual((await ownCalendar.json()).calendars,options.calendars);
+      assert.equal(options.calendars[0].halfTerms[0].startDate,periods[0].startDate);
+      assert.equal(options.calendars[0].halfTerms[0].endDate,periods[0].endDate);
     });
     const snapshot=async()=>JSON.stringify(await Promise.all(Object.values(mongoose.models).map(model=>model.collection.find({}).sort({_id:1}).toArray())));
     const before=await snapshot();
+    assert.equal((await request(f.teacher,calendarPath)).status,200);
     for(const [index,activities,ids] of [[0,['Q5','Theory'],[f.q5.r._id,f.theory.r._id]],[1,['Q8','Essay'],[f.q8.r._id,f.essay.r._id]]]) {
       await t.test(`${periods[index].name} ZIP has exactly its submitted and marked activities`,async()=>{
         const output=await scoped(()=>archive.exportMarkedStudentWorkArchive({teacherId:f.teacher._id,studentId:f.student._id,unitId:f.unit._id,academicYear:'2026-2027',halfTerm:periods[index].name,calendarRevision:1,downloadedAt}));
@@ -188,7 +201,7 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
       assert.ok(response.headers.get('content-disposition').includes('Grace%20Wesson%20-%20Unit%2011'));
       const zip=await JSZip.loadAsync(await response.arrayBuffer());assertNonempty(zip);
     });
-    assert.equal(await snapshot(),before,'Export must not mutate results, progression, XP or calendar');
+    assert.equal(await snapshot(),before,'Calendar reads and exports must not mutate results, progression, XP or calendar');
     await t.test('calendar and work cannot cross the school boundary',async()=>{
       const foreign=await School.create({name:'Other School',xpTrackingStartedAt:new Date()});
       await runInSchool(foreign._id,async()=>{

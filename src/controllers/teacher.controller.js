@@ -26,6 +26,7 @@ const criterionReportService = require("../services/criterionReport.service");
 const essayContextService = require("../services/essayContext.service");
 const studentPowerpointService = require("../services/studentPowerpoint.service");
 const studentWorkArchiveService = require("../services/studentWorkArchive.service");
+const schoolService = require("../services/school.service");
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -213,6 +214,16 @@ async function exportStudentWorkArchive(req, res, next) {
 async function getMarkedWorkArchiveOptions(req, res, next) {
   try { res.json(await studentWorkArchiveService.getMarkedArchiveOptions({ teacherId: req.user.id, studentId: req.params.id })); }
   catch (error) { next(error); }
+}
+// WHAT: Read the authenticated school's exact reporting dates for roster buttons.
+// WHY: Teachers must not guess half-term dates or gain calendar-write authority.
+// HOW: Reuse the existing school-scoped calendar service without client school IDs.
+async function getSchoolReportingCalendars(req, res, next) {
+  try {
+    const calendars = await schoolService.getReportingCalendars();
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ calendars });
+  } catch (error) { next(error); }
 }
 async function exportMarkedStudentWorkArchive(req, res, next) {
   try {
@@ -1121,6 +1132,7 @@ async function removeQuestionReference(req, res, next) {
 }
 
 module.exports = {
+  getSchoolReportingCalendars,
   getMarkedWorkArchiveOptions,
   exportMarkedStudentWorkArchive,
   exportStudentTeacherPdf,

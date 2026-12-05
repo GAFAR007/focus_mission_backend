@@ -41,6 +41,11 @@ router.use(
 );
 
 router.get(
+  "/school-reporting-calendars",
+  teacherController.getSchoolReportingCalendars,
+);
+
+router.get(
   "/students",
   teacherController.getStudents,
 );
