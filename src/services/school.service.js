@@ -116,12 +116,14 @@ function validateReportingCalendar(academicYear, halfTerms) {
 // management save or overwriting a saved school calendar. Revision 0 is default.
 // WHY: The six download periods must work before management customizes dates.
 // HOW: Published Essex dates for 2026/27 and 2027/28; the supplied teaching plans
-// override 2026 Autumn starts. Other years are explicitly labelled predictions.
+// override the 2026 Autumn 1 student start. Autumn 2 begins on the council's
+// 2 November date: a plan starting teaching on 9 November is not a school break.
+// Other years are explicitly labelled predictions.
 // Sources: https://www.essex.gov.uk/schools-and-learning/schools/essex-school-terms-and-holidays/academic-year-2026-2027
 // https://www.essex.gov.uk/sites/default/files/2026-03/School%20Term%20Dates%202027%20to%202028.pdf
 function defaultReportingCalendar(year) {
   const published = {
-    2026: [['2026-09-07','2026-10-23'],['2026-11-09','2026-12-18'],['2027-01-04','2027-02-12'],['2027-02-22','2027-03-25'],['2027-04-12','2027-05-28'],['2027-06-07','2027-07-21']],
+    2026: [['2026-09-07','2026-10-23'],['2026-11-02','2026-12-18'],['2027-01-04','2027-02-12'],['2027-02-22','2027-03-25'],['2027-04-12','2027-05-28'],['2027-06-07','2027-07-21']],
     2027: [['2027-09-01','2027-10-22'],['2027-11-01','2027-12-17'],['2028-01-04','2028-02-11'],['2028-02-21','2028-03-31'],['2028-04-18','2028-05-26'],['2028-06-05','2028-07-21']],
   };
   const date = (y, month, day) => new Date(Date.UTC(y, month - 1, day));

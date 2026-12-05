@@ -54,7 +54,7 @@ test('England defaults match supplied Autumn plans and published council dates, 
   const current=calendars.defaultReportingCalendar(2026);
   assert.equal(current.revision,0);
   assert.deepEqual(current.halfTerms,[
-    ['Autumn 1','2026-09-07','2026-10-23'],['Autumn 2','2026-11-09','2026-12-18'],
+    ['Autumn 1','2026-09-07','2026-10-23'],['Autumn 2','2026-11-02','2026-12-18'],
     ['Spring 1','2027-01-04','2027-02-12'],['Spring 2','2027-02-22','2027-03-25'],
     ['Summer 1','2027-04-12','2027-05-28'],['Summer 2','2027-06-07','2027-07-21'],
   ].map(([name,startDate,endDate])=>({name,startDate,endDate})));
@@ -78,6 +78,46 @@ test('fully marked accepts zero but rejects pending, partial, invalid or future 
   const noSubmission=result('QUESTIONS','2026-09-02');delete noSubmission.meta.submitTime;cases.push(noSubmission);
   const modifiedAfter=result('THEORY','2026-09-02');modifiedAfter.updatedAt=new Date('2026-12-06');cases.push(modifiedAfter);
   for(const item of cases) assert.equal(archive.markedAtDownload(item,downloadedAt),null);
+});
+test('November 4 objective Q5, Q8 and Assessment results all enter the default Autumn 2 ZIP',async()=>{
+  const student={_id:'s',name:'Synthetic Student'},unit={_id:'u',subjectId:'b',unitNumber:11,title:'Business Online'};
+  const results=[5,8,10].map(count=>{
+    const r=result('QUESTIONS','2026-11-04T10:00:00Z',{format:'QUESTIONS',questions:Array.from({length:count},(_,i)=>({
+      questionText:`${count}-question activity - question ${i+1}`,options:{A:'First choice',B:'Second choice',C:'Third choice',D:'Fourth choice'},
+      selectedOptionLetter:'B',selectedAnswer:'Second choice',correctOptionLetter:'B',correctAnswer:'Second choice',correctness:true,pointsEarned:1,maxPoints:1,
+    }))});
+    Object.assign(r,{studentId:'s',subjectId:'b',missionId:`m${count}`});r.meta.missionTitle=`P1 ${count}-question activity`;r.meta.studentName=student.name;
+    r.meta.score={correct:count,total:count,percent:100};return r;
+  });
+  const missions=results.map(r=>({_id:r.missionId,unitId:'u',taskCodes:['P1']}));
+  const halfTerm=calendars.defaultReportingCalendar(2026).halfTerms[1];
+  const output=await archive.buildMarkedStudentWorkArchive({student,unit,halfTerm,academicYear:'2026-2027',calendarRevision:0,results,missions,downloadedAt});
+  const zip=await JSZip.loadAsync(output.bytes);assertNonempty(zip);
+  for(const [index,activity] of ['Q5','Q8','Assessment'].entries()) {
+    const name=Object.keys(zip.files).find(p=>p.endsWith(`/${activity}/Marked ${activity} result.pdf`));assert.ok(name);
+    const value=await pdfText(await zip.file(name).async('nodebuffer'));
+    assert.ok(value.includes(`${[5,8,10][index]}-question activity - question ${[5,8,10][index]}`),'Every original question is retained');
+    assert.ok(value.includes('First choice'));assert.ok(value.toLowerCase().includes("synthetic's answer"));
+    assert.ok(value.includes('Autumn 2 - 2026-2027'));assert.ok(value.includes('04/11/2026'));
+  }
+});
+test('term PDF keeps lengthy written answers, feedback and references with a footer on every page',async()=>{
+  const r=result('THEORY','2026-11-19T13:39:00Z',{questions:[{questionText:'Explain why cost matters.',
+    studentAnswer:`ANSWER START ${'The website needs reliable hosting and secure payments. '.repeat(350)} ANSWER END`,
+    expectedAnswer:'Consider setup and ongoing costs.',teacherScorePercent:70,
+    teacherFeedback:`FEEDBACK START ${'Explain affordability and give a relevant example. '.repeat(300)} FEEDBACK END`,
+    references:[{name:'Reliable reference',url:'https://example.org/cost'}],scoredAt:'2026-12-04T10:00:00Z'}]});
+  const {buildResultReportPdfBuffer}=require('../src/services/result.service');
+  const bytes=await buildResultReportPdfBuffer({resultPackage:r,markedAt:new Date('2026-12-04'),reportContext:{
+    student:{name:'Grace Wesson'},unit:{unitNumber:11,title:'Business Online'},halfTerm:periods[1],academicYear:'2026-2027',calendarRevision:1,downloadedAt}});
+  const p=new PDFParse({data:bytes});try{
+    const content=await p.getText();
+    assert.ok(content.pages.length>3);
+    for(const page of content.pages)assert.ok(page.text.includes('Autumn 2 - 2026-2027'),'Every page identifies its term');
+    for(const value of ['ANSWER START','ANSWER END','FEEDBACK START','FEEDBACK END','Correct answer','Teacher feedback','Reliable reference'])
+      assert.ok(content.text.toLowerCase().includes(value.toLowerCase()),value);
+    assert.ok(bytes.toString('latin1').includes('/Subtype /Link'));assert.ok(bytes.toString('latin1').includes('https://example.org/cost'));
+  }finally{await p.destroy();}
 });
 test('later P/M/D codes and additional configured activities create only populated folders',async()=>{
   const student={_id:'s',name:'Synthetic'},unit={_id:'u',subjectId:'b',unitNumber:11,title:'Online'};
@@ -170,7 +210,7 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
       assert.equal(empty.headers.get('cache-control'),'private, no-store');
       const defaults=(await empty.json()).calendars;
       assert.equal(defaults.find(c=>c.academicYear==='2026-2027').revision,0);
-      assert.equal(defaults.find(c=>c.academicYear==='2026-2027').halfTerms[1].startDate,'2026-11-09');
+      assert.equal(defaults.find(c=>c.academicYear==='2026-2027').halfTerms[1].startDate,'2026-11-02');
       assert.equal((await request(null,calendarPath)).status,401);
       assert.equal((await request(f.student,calendarPath)).status,403);
       assert.deepEqual((await (await request(f.teacher,opts)).json()).calendars,defaults);
@@ -180,7 +220,7 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
       const defaultZip=await JSZip.loadAsync(await defaultExport.arrayBuffer());
       assertNonempty(defaultZip);
       assert.ok(Object.keys(defaultZip.files).some(p=>p.endsWith('/Marked Theory result.pdf')));
-      assert.ok(!Object.keys(defaultZip.files).some(p=>p.endsWith('/Marked Q8 result.pdf')));
+      assert.ok(Object.keys(defaultZip.files).some(p=>p.endsWith('/Marked Q8 result.pdf')),'November 4 belongs to Autumn 2, not a holiday gap');
       const defaultSummary=await pdfText(await defaultZip.file(Object.keys(defaultZip.files).find(p=>p.endsWith('/Student Task Focus Work Report.pdf'))).async('nodebuffer'));
       assert.ok(defaultSummary.includes('England default calendar: teaching plans and Essex 2026/27'));
       assert.equal((await scoped(()=>School.findById(school._id).lean())).reportingCalendars,undefined,'Defaults do not pretend management saved them');
@@ -211,8 +251,8 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
         for(const file of files) assert.ok((await zip.file(file).async('nodebuffer')).length>500);
         const activityText=await pdfText(await zip.file(files.at(-1)).async('nodebuffer'));
         assert.ok(activityText.includes(index===0?'Submitted answer':'AUTUMN TWO ESSAY'));
-        assert.ok(activityText.includes('Submitted on (UK)'));
-        assert.ok(activityText.includes('Marked on (UK)'));
+        assert.ok(activityText.includes('Submitted on:'));
+        assert.ok(activityText.includes('Marked on:'));
         if(index===1) {
           const theoryText=await pdfText(await zip.file(files.find(p=>p.endsWith('/Marked Theory result.pdf'))).async('nodebuffer'));
           assert.ok(theoryText.includes('20/10/2026'));
@@ -224,8 +264,8 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
         for(const r of f.results.filter(r=>!ids.some(id=>String(id)===String(r._id)))) assert.ok(!summary.includes(String(r._id)));
         const detail=await pdfText(await zip.file(files[1]).async('nodebuffer'));
         assert.equal(detail.includes('AUTUMN TWO ESSAY'),index===1);
-        assert.ok(summary.includes('Downloaded: 05/12/2026'));
-        assert.ok(summary.includes('Marked period:'));
+        assert.ok(summary.includes('DOWNLOADED'));assert.ok(summary.includes('05/12/2026'));
+        assert.ok(summary.includes('MARKED PERIOD'));
         if(index===1) {
           assert.ok(detail.includes('Submitted on: 20/10/2026'));
           assert.ok(detail.includes('Marked on: 10/11/2026'),'Later marking belongs to Autumn 2');

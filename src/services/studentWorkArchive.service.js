@@ -50,13 +50,6 @@ function londonDate(date) {
   const value = type => parts.find(part => part.type === type).value;
   return `${value('year')}-${value('month')}-${value('day')}`;
 }
-function ukDate(value) {
-  // WHY: Human-readable dates use the UK day and display order; ISO stays in
-  // persisted calendar keys and portable filenames only.
-  const [year, month, day] = /^\d{4}-\d{2}-\d{2}$/.test(String(value))
-    ? value.split('-') : londonDate(new Date(value)).split('-');
-  return `${day}/${month}/${year}`;
-}
 function unitLabel(unit) {
   return unit?.unitNumber ? `Unit ${unit.unitNumber} - ${unit.title}` : unit?.title || 'Unit not assigned';
 }
@@ -265,42 +258,12 @@ function markedActivity(result, mission) {
   return ({ q5: 'Q5', q8: 'Q8', assessment: 'Assessment' })[stage] || safePart(result.meta?.missionTitle || 'Objective');
 }
 function buildMarkedWorkSummaryPdf({ student, unit, halfTerm, academicYear, calendarRevision, downloadedAt, entries, details = false }) {
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: 'A4', margins: { top: 44, bottom: 44, left: 44, right: 44 } });
-    const chunks = [];
-    doc.on('data', chunk => chunks.push(chunk));
-    doc.on('end', () => resolve(Buffer.concat(chunks))); doc.on('error', reject);
-    doc.fillColor('#17365D').font('Helvetica-Bold').fontSize(20).text(details ? 'Focus Work Report' : 'Student Task Focus Work Report');
-    doc.moveDown(0.5).font('Helvetica').fontSize(11).fillColor('#17243A');
-    for (const line of [student.name, unitLabel(unit), `${academicYear} - ${halfTerm.name}`,
-      `Marked period: ${ukDate(halfTerm.startDate)} to ${ukDate(halfTerm.endDate)} inclusive (Europe/London)`,
-      calendarRevision === 0 ? `England default calendar: ${academicYear === '2026-2027' ? 'teaching plans and Essex 2026/27' : academicYear === '2027-2028' ? 'Essex 2027/28' : 'predicted dates'}` : `School calendar revision: ${calendarRevision}`, `Downloaded: ${ukDate(downloadedAt)} (Europe/London)`]) doc.text(line);
-    for (const entry of entries) {
-      if (doc.y > doc.page.height - 180) doc.addPage();
-      doc.moveDown().font('Helvetica-Bold').fontSize(14).text(`${entry.taskCode} - ${entry.activity}`);
-      doc.font('Helvetica').fontSize(10.5);
-      doc.text(`Submitted on: ${ukDate(entry.result.meta.submitTime)} (Europe/London)`);
-      doc.text(`Marked on: ${ukDate(entry.markedAt)} (Europe/London)`);
-      doc.text(`Result: ${entry.result._id}`);
-      // WHY: Use the finalized review for manual work, including genuine zero
-      // marks; an older metadata default must not overwrite a teacher's score.
-      const evidence = entry.result.evidence || {};
-      const percent = entry.result.missionType === 'THEORY'
-        ? evidence.questions.reduce((sum, question) => sum + question.teacherScorePercent, 0) / evidence.questions.length
-        : evidence.teacherReview?.scorePercent ?? entry.result.meta.score.percent;
-      doc.text(`Score: ${Math.round(percent * 10) / 10}%`);
-      if (details) {
-        if (entry.result.evidence?.finalEssayText) doc.moveDown(0.5).text(entry.result.evidence.finalEssayText);
-        if (entry.result.evidence?.teacherReview?.teacherFeedback) doc.text(`Teacher comment: ${entry.result.evidence.teacherReview.teacherFeedback}`);
-        for (const question of entry.result.evidence?.questions || []) {
-          doc.moveDown(0.5).font('Helvetica-Bold').text(question.questionText || 'Question');
-          doc.font('Helvetica').text(String(question.studentAnswer ?? question.selectedAnswer ?? ''));
-          if (question.teacherScorePercent != null) doc.text(`Mark: ${question.teacherScorePercent}%`);
-          if (question.teacherFeedback) doc.text(`Teacher comment: ${question.teacherFeedback}`);
-        }
-      }
-    }
-    doc.end();
+  // WHY: Summary, criterion and individual PDFs must use one evidence renderer
+  // so answers/options, teacher feedback and term labels cannot drift apart.
+  return buildResultReportPdfBuffer({
+    reportContext: { student, unit, halfTerm, academicYear, calendarRevision, downloadedAt },
+    reportEntries: entries, includeEvidence: details,
+    reportTitle: details ? 'Focus Work Report' : 'Student Task Focus Work Report',
   });
 }
 async function buildMarkedStudentWorkArchive({ student, unit, halfTerm, academicYear, calendarRevision, results, missions,
@@ -350,7 +313,7 @@ async function buildMarkedStudentWorkArchive({ student, unit, halfTerm, academic
       // authoritative missionType. Render their answers without changing data.
       const resultPackage = { ...entry.result, evidence: { ...entry.result.evidence,
         format: entry.result.evidence?.format || entry.result.missionType } };
-      add(folder, `Marked ${entry.activity} result.pdf`, await buildResultReportPdfBuffer({ resultPackage, markedAt: entry.markedAt }));
+      add(folder, `Marked ${entry.activity} result.pdf`, await buildResultReportPdfBuffer({ resultPackage, markedAt: entry.markedAt, reportContext: context }));
       for (const file of await loadAttachments(entry.result, MAX_ARCHIVE_BYTES - size)) add(folder, safeFileName(file.fileName), file.bytes);
     }
   }

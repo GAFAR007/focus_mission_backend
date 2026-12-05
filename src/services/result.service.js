@@ -2251,11 +2251,217 @@ function buildResultAttachmentName(
   return `focus-mission-${safeTitle}-${safeId}.${normalizedExtension || "txt"}`;
 }
 
+// WHAT: Render half-term ZIP PDFs using the saved HTML report's card layout.
+// WHY: A compact plain-text dump hides answer choices, feedback and chronology.
+// HOW: Draw the same navy/green/amber answer states from immutable evidence,
+// with measured, split-safe cards and a term/year footer on every PDF page.
+function buildTermResultReportPdf({ resultPackage, markedAt, reportContext, reportEntries, reportTitle, includeEvidence = true }) {
+  return new Promise((resolve, reject) => {
+    const c = { navy: '#1F315D', muted: '#68789C', surface: '#F5F7FB', border: '#DCE3ED',
+      green: '#217A47', greenFill: '#EAF7EE', greenBorder: '#72B98A',
+      amber: '#9A4E0B', amberFill: '#FFF1DF', amberBorder: '#D58A43', accent: '#3156D3' };
+    const doc = new PDFDocument({ size: 'A4', margin: 36, bufferPages: true,
+      info: { Title: reportTitle || `${resultMissionName(resultPackage)} - Result Report`, Author: 'Focus Mission' } });
+    const chunks = [];
+    doc.on('data', chunk => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks))); doc.on('error', reject);
+    const width = doc.page.width - 72, bottom = doc.page.height - 52;
+    let y = 36;
+    const text = value => String(value ?? '').trim();
+    const uk = (value, time = false) => {
+      if (!value) return 'Not recorded';
+      const date = new Date(value);
+      return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Europe/London', day: '2-digit', month: '2-digit', year: 'numeric',
+        ...(time ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } : {}),
+      }).format(date) : text(value);
+    };
+    const studentName = text(reportContext.student?.name || resultPackage?.meta?.studentName) || 'Student';
+    const possessive = name => /s$/i.test(name) ? `${name}'` : `${name}'s`;
+    const term = `${reportContext.halfTerm.name} - ${reportContext.academicYear}`;
+    const unit = reportContext.unit;
+    const unitName = unit.unitNumber ? `Unit ${unit.unitNumber} - ${unit.title}` : unit.title;
+    const newPage = () => { doc.addPage(); y = 36; };
+    function measure(block, value = block.text) {
+      doc.font(block.bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(block.size || 10.5);
+      return doc.heightOfString(value || ' ', { width: width - 52, lineGap: 3 }) + (block.label ? 14 : 0) + 18;
+    }
+    function card(input, { border = c.border } = {}) {
+      const queue = input.filter(b => text(b.text)).map(b => ({ ...b, text: text(b.text) }));
+      const full = queue.reduce((sum, b) => sum + measure(b) + 6, 24);
+      // WHY: Keep normal question cards intact; long answers/feedback continue
+      // across pages at readable type size instead of shrinking or clipping.
+      if (full <= bottom - 36 && y + full > bottom) newPage();
+      while (queue.length) {
+        if (bottom - y < 100) newPage();
+        let available = bottom - y - 24;
+        const pageBlocks = [];
+        while (queue.length && available > 42) {
+          const block = queue[0], height = measure(block);
+          if (height + 6 <= available) {
+            pageBlocks.push({ ...block, height }); queue.shift(); available -= height + 6;
+          } else {
+            // WHY: Binary-search the rendered prefix, including unbroken URLs,
+            // so a single long paragraph cannot overflow into the footer.
+            let lo = 0, hi = block.text.length;
+            while (lo < hi) {
+              const mid = Math.ceil((lo + hi) / 2);
+              if (measure(block, block.text.slice(0, mid)) + 6 <= available) lo = mid;
+              else hi = mid - 1;
+            }
+            const space = block.text.lastIndexOf(' ', lo);
+            if (space > lo / 2) lo = space;
+            if (!lo) break;
+            const head = block.text.slice(0, lo), tail = block.text.slice(lo).trimStart();
+            pageBlocks.push({ ...block, text: head, height: measure(block, head) });
+            queue[0] = { ...block, text: tail, label: block.label ? `${block.label} (continued)` : '' };
+            if (!tail) queue.shift();
+            break;
+          }
+        }
+        if (!pageBlocks.length) { newPage(); continue; }
+        const height = pageBlocks.reduce((sum, b) => sum + b.height + 6, 18);
+        doc.roundedRect(36, y, width, height, 13).fillAndStroke('#FFFFFF', border);
+        let rowY = y + 12;
+        for (const b of pageBlocks) {
+          doc.roundedRect(48, rowY, width - 24, b.height, 8).fillAndStroke(b.fill || '#FFFFFF', b.border || b.fill || '#FFFFFF');
+          if (b.label) doc.font('Helvetica-Bold').fontSize(8).fillColor(b.labelColor || c.muted)
+            .text(b.label.toUpperCase(), 62, rowY + 8, { width: width - 52, lineBreak: false });
+          doc.font(b.bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(b.size || 10.5).fillColor(b.color || c.navy)
+            .text(b.text, 62, rowY + (b.label ? 22 : 8), { width: width - 52, lineGap: 3 });
+          if (b.link) doc.link(48, rowY, width - 24, b.height, b.link);
+          rowY += b.height + 6;
+        }
+        y += height + 12;
+        if (queue.length) newPage();
+      }
+    }
+    function metadata(pairs) {
+      for (let index = 0; index < pairs.length; index += 3) {
+        const row = pairs.slice(index, index + 3), boxWidth = (width - 16) / 3;
+        doc.font('Helvetica-Bold').fontSize(9.5);
+        const height = Math.max(...row.map(([, value]) => doc.heightOfString(text(value) || '-', { width: boxWidth - 20 }))) + 34;
+        if (y + height > bottom) newPage();
+        row.forEach(([label, value], column) => {
+          const x = 36 + column * (boxWidth + 8);
+          doc.roundedRect(x, y, boxWidth, height, 9).fill(c.surface);
+          doc.font('Helvetica-Bold').fontSize(7.5).fillColor(c.muted).text(label.toUpperCase(), x + 10, y + 9, { width: boxWidth - 20 });
+          doc.font('Helvetica-Bold').fontSize(9.5).fillColor(c.navy).text(text(value) || '-', x + 10, y + 23, { width: boxWidth - 20 });
+        });
+        y += height + 8;
+      }
+      y += 6;
+    }
+    const good = { fill: c.greenFill, border: c.greenBorder, labelColor: c.green };
+    const wrong = { fill: c.amberFill, border: c.amberBorder, labelColor: c.amber };
+    function references(refs) {
+      const blocks = [];
+      for (const ref of Array.isArray(refs) ? refs : []) {
+        // WHY: Preserve clickable references without fetching or executing URLs.
+        let url; try { url = new URL(ref.url); } catch { continue; }
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue;
+        blocks.push({ label: 'Reference', text: `${text(ref.name) || 'Source'}\n${url.href}`, color: c.accent, fill: c.surface, link: url.href });
+      }
+      return blocks;
+    }
+    function support(feedback, learnFirst) {
+      return text(feedback) ? [{ label: 'Teacher feedback', text: feedback, fill: c.surface }]
+        : text(learnFirst) ? [{ label: 'Learn First', text: learnFirst, fill: c.surface }] : [];
+    }
+    function options(question, name) {
+      const source = question.options || {};
+      const values = Array.isArray(source) ? Object.fromEntries(source.map((value, i) => [String.fromCharCode(65 + i), value])) : source;
+      const selected = text(question.selectedOptionLetter || question.chosenOptionLetter).toUpperCase();
+      const correct = text(question.correctOptionLetter).toUpperCase();
+      const selectedText = text(question.selectedAnswer || question.chosenOptionText);
+      const correctText = text(question.correctAnswer || question.correctOptionText || question.expectedAnswer);
+      const isCorrect = question.correctness === true || question.isCorrect === true;
+      if (!Object.values(values).some(value => text(value))) {
+        return [{ label: `${possessive(name)} answer${isCorrect ? ' - Correct' : ''}`, text: selectedText || 'No answer recorded.', ...(isCorrect ? good : wrong) },
+          ...(!isCorrect && correctText ? [{ label: 'Correct answer', text: correctText, ...good }] : [])];
+      }
+      return Object.entries(values).filter(([, value]) => text(value)).map(([letter, value]) => {
+        const picked = selected ? letter === selected : selectedText && text(value) === selectedText;
+        const right = correct ? letter === correct : correctText && text(value) === correctText;
+        return { label: `${letter}${picked ? ` - ${possessive(name.split(/\s+/)[0])} answer` : ''}${right ? ' - Correct answer' : ''}`,
+          text: value, ...(right ? good : picked ? wrong : { fill: c.surface }) };
+      });
+    }
+    const entries = reportEntries || [{ result: resultPackage, markedAt }];
+    card([{ label: reportTitle ? 'Task Focus work report' : 'Student result report', text: reportTitle || resultMissionName(resultPackage), size: 22, bold: true },
+      { text: `${studentName}\n${unitName}\n${term}`, color: c.muted },
+      { label: 'Marked period', text: `${uk(reportContext.halfTerm.startDate)} to ${uk(reportContext.halfTerm.endDate)} inclusive (Europe/London)`, fill: c.surface },
+      { label: 'Downloaded', text: `${uk(reportContext.downloadedAt)} (Europe/London)`, fill: c.surface },
+      { text: reportContext.calendarRevision === 0
+        ? `England default calendar: ${reportContext.academicYear === '2026-2027' ? 'teaching plans and Essex 2026/27' : reportContext.academicYear === '2027-2028' ? 'Essex 2027/28' : 'predicted dates'}`
+        : `School calendar revision: ${reportContext.calendarRevision}`, size: 8.5, color: c.muted }]);
+    for (const entry of entries) {
+      const r = entry.result, meta = r.meta || {}, evidence = r.evidence || {};
+      const name = text(meta.studentName) || studentName;
+      const questions = Array.isArray(evidence.questions) ? evidence.questions : [];
+      const review = evidence.teacherReview;
+      const percent = r.missionType === 'THEORY' && questions.length
+        ? questions.reduce((sum, q) => sum + Number(q.teacherScorePercent || 0), 0) / questions.length
+        : review?.scorePercent ?? meta.score?.percent ?? 0;
+      const score = Math.round(percent * 10) / 10;
+      card([{ label: entry.taskCode ? `${entry.taskCode} - ${entry.activity}` : 'Marked result', text: resultMissionName(r), size: 17, bold: true },
+        { text: `Score: ${review?.scoreCorrect ?? meta.score?.correct ?? 0}/${review?.scoreTotal ?? meta.score?.total ?? 0} (${score}%)     XP: ${meta.xpAwarded ?? 0}`, color: c.accent, bold: true }]);
+      metadata([['Student', name], ['Subject', meta.subject], ['Task focus', entry.taskCode || (meta.taskCodes || []).join(', ')],
+        ['Type', r.missionType], ['Tries', evidence.triesToComplete || evidence.completionAttemptNumber || 1], ['Assigned date', uk(meta.assignedDate)],
+        ['Started', uk(meta.startTime, true)], ['Submitted on', uk(meta.submitTime, true)], ['Marked on', uk(entry.markedAt, true)],
+        ['Duration', `${Math.floor((meta.durationSeconds || 0) / 60)} min ${(meta.durationSeconds || 0) % 60} sec`], ['Half-term', reportContext.halfTerm.name], ['Academic year', reportContext.academicYear]]);
+      card([{ label: 'Audit record', text: `Submitted on: ${uk(meta.submitTime)}\nMarked on: ${uk(entry.markedAt)}\nResult: ${r._id}`, size: 8.5, color: c.muted }]);
+      if (!includeEvidence) continue;
+      for (const [index, q] of questions.entries()) {
+        const written = r.missionType === 'THEORY' || ['THEORY', 'FILL_GAP'].includes(q.itemType);
+        const blocks = [{ label: `Question ${index + 1}${q.teacherScorePercent != null ? ` - ${q.teacherScorePercent}%` : ''}`, text: q.questionText || 'Question', bold: true, size: 11.5 }];
+        if (written) blocks.push({ label: `${possessive(name)} answer`, text: text(q.studentAnswer) || 'No answer recorded.', fill: c.surface },
+          ...(text(q.expectedAnswer) ? [{ label: 'Correct answer', text: q.expectedAnswer, ...good }] : []), ...support(q.teacherFeedback, q.learnFirst));
+        else blocks.push(...options(q, name));
+        blocks.push(...references(q.references), ...references((evidence.questionReferences || []).filter(ref => ref.questionIndex === index)));
+        for (const file of (evidence.questionEvidenceFiles || []).filter(f => f.questionIndex === index)) {
+          blocks.push({ label: 'Uploaded evidence', text: `${file.originalFileName || 'Document'}\nOriginal file retained in this activity folder.`, fill: c.surface });
+        }
+        card(blocks);
+      }
+      for (const [index, sentence] of (evidence.perSentence || []).entries()) {
+        card([{ label: `Sentence ${index + 1} - ${sentence.role || 'Detail'}`, text: sentence.fullSentenceOutput || 'No sentence recorded.', bold: true },
+          ...(sentence.blankSelections || []).flatMap(blank => options(blank, name)),
+          ...support(sentence.teacherFeedback, (sentence.learnFirstBullets || []).join('\n'))]);
+      }
+      if (text(evidence.finalEssayText)) card([{ label: `${possessive(name)} answer - Final essay`, text: evidence.finalEssayText, fill: c.surface },
+        ...support(review?.teacherFeedback, evidence.learnFirst || evidence.essayLearnFirst),
+        ...references(evidence.references), ...references((evidence.questionReferences || []).filter(ref => ref.questionIndex === 0))]);
+      else if (text(review?.teacherFeedback)) card(support(review.teacherFeedback, ''));
+      if (evidence.legacySelectionUnavailable || evidence.legacyBackfill) card([{ text: 'Original answer selections may not have been saved in this older record. Saved marks are retained.', color: c.muted }]);
+    }
+    const pages = doc.bufferedPageRange();
+    for (let page = pages.start; page < pages.start + pages.count; page++) {
+      doc.switchToPage(page);
+      // WHY: Footers live below the content margin; temporarily reserve that
+      // area explicitly so PDFKit does not create a blank continuation page.
+      const marginBottom = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
+      doc.font('Helvetica').fontSize(8).fillColor(c.muted).text(`${studentName} | ${term} | Page ${page + 1} of ${pages.count}`, 36, doc.page.height - 32,
+        { width, lineBreak: false });
+      doc.page.margins.bottom = marginBottom;
+    }
+    doc.end();
+  });
+}
+
 function buildResultReportPdfBuffer({
   resultPackage,
   markedAt = null,
   screenshotUrl = "",
+  reportContext = null,
+  reportEntries,
+  reportTitle,
+  includeEvidence,
 }) {
+  // WHY: Only half-term ZIPs opt into the HTML-matched layout; existing email
+  // and single-report downloads retain their current contract and renderer.
+  if (reportContext) return buildTermResultReportPdf({ resultPackage, markedAt, reportContext, reportEntries, reportTitle, includeEvidence });
   return new Promise(
     (resolve, reject) => {
       // WHY: Keep submitted and marked days distinct and readable in UK time,
