@@ -1,9 +1,9 @@
 {
-  "version": "2.19.2",
-  "releasedAt": "2026-12-05T22:05:36.862Z",
+  "version": "2.19.3",
+  "releasedAt": "2026-12-05T22:37:44.170Z",
   "source": {
-    "commit": "cb9a63aef434be955186a3f61cd5aa303b47b642",
-    "digest": "84a4234a1ec2eed07f75862b7e8d94cfb7911dc9b1b57777850518db5aae2fc0",
+    "commit": "05c0b5cb312320b947b360320b95cdab30bfbd85",
+    "digest": "c2e91128b1722b60573d24637d34b9a62314d7b0e38da8d8857e6e771859b7cd",
     "files": {
       ".env.example": "44a1288678e1d796268723e62698599dac225d783bedca7fc1c9402ac2f2eb69",
       ".gitignore": "d97f68d33e0161c095cbb3a4db60e3401b0b3e987c9f4450a784c23b1d2d5ddb",
@@ -102,7 +102,7 @@
       "src/services/standalonePaper.service.js": "1630f837ab48a01d8f3d876d34163482f044df5d71baf113024fde939d668672",
       "src/services/standalonePaperSession.service.js": "57a7c3263e0b0fcf1855cbfd5fb46a4e50b3aad34a9f24e0aea55a1125d4ec85",
       "src/services/student.service.js": "6d726492090b57a43cc81eabbae82ff7eee9c25bc944567c34319981270f62ed",
-      "src/services/studentPowerpoint.service.js": "e01ae07cdad058e561453bd054ffe9e8962d6697c8b4fd2c9d99ec791af1dd1c",
+      "src/services/studentPowerpoint.service.js": "f674c16d8e63e13812a2769a78c2204c8a4366fb194d29b09079270125f6ef64",
       "src/services/studentWorkArchive.service.js": "4b69102e5e0bddc34f506348c3c93f33a487323d82d1bd18c717853cfa21416b",
       "src/services/subjectCertification.service.js": "653df305c7a4355e98f1ed797df661adab881b4a5917a63ecf22a4a71eb59c99",
       "src/services/teacher.service.js": "e3f30a66860fdf0e0e2711c77ff26049479c8820f53b6ddd709c035aed8352c1",
@@ -139,7 +139,7 @@
       "test/pongIsolation.test.js": "81f195986e5388fb977d830d63d84013945e70f87b1b50c72d165fcab9e4c628",
       "test/pongPhysics.test.js": "1e01d0c0d3ed35d54d9039f3d7abd258dcf694f718b052704759231a2d71feb0",
       "test/questionEvidence.test.js": "02bc4aef064a1510cfc882181a6a544381863cf54028fc0a7b9b8c553f14b94d",
-      "test/questionReference.test.js": "d65961dc2d6fff1e66833b4419443c9ba7fa12263eac687c3439ccffcfa85934",
+      "test/questionReference.test.js": "8068fe40c73a106ff6850fed15dc1a1c66c0c848d4bd527b07b5a2b49a2aa4c6",
       "test/releaseGuard.test.js": "28434cef95139e85d0f44b6766fe68ed855e2f5b159d60437ba14d8971e75837",
       "test/reportUnitNavigation.test.js": "ae7c9b75b8e715e03413f1687f9dbfd34a38a04ab5058cc5b49ee642b8659635",
       "test/resultEvidenceAction.test.js": "dfb9842def873d8c89254584a78c7d410badf7c28c84975bfb94c5041a3746a6",
@@ -164,8 +164,8 @@
   },
   "validation": {
     "status": "passed",
-    "checkedAt": "2026-12-05T22:08:08.877Z",
-    "backendTests": 289,
+    "checkedAt": "2026-12-05T22:44:19.809Z",
+    "backendTests": 290,
     "flutterTests": 351,
     "analysis": "passed",
     "build": "passed",
