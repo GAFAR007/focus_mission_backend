@@ -17,7 +17,8 @@ const User = require('../models/User');
 const Unit = require('../models/Unit');
 const Timetable = require('../models/Timetable');
 const { getReportingCalendars } = require('./school.service');
-const { missionStage } = require('./criterionReport.service');
+const { missionStage, objectiveEvidence, essayEvidence, theoryEvidence, calculateWeightedScore,
+  resolveCriterionWording, resolveReportUnit, selectCurrentEvidenceMissions } = require('./criterionReport.service');
 const { loadStudentPortfolio, sortCodes } = require('./studentPowerpoint.service');
 const { buildCriterionReportPdf } = require('./criterionReport.service');
 const { buildResultReportPdfBuffer } = require('./result.service');
@@ -257,13 +258,62 @@ function markedActivity(result, mission) {
   const stage = missionStage({ ...mission, draftFormat: 'QUESTIONS', questions: result.evidence?.questions || [] });
   return ({ q5: 'Q5', q8: 'Q8', assessment: 'Assessment' })[stage] || safePart(result.meta?.missionTitle || 'Objective');
 }
-function buildMarkedWorkSummaryPdf({ student, unit, halfTerm, academicYear, calendarRevision, downloadedAt, entries, details = false }) {
-  // WHY: Summary, criterion and individual PDFs must use one evidence renderer
-  // so answers/options, teacher feedback and term labels cannot drift apart.
-  return buildResultReportPdfBuffer({
-    reportContext: { student, unit, halfTerm, academicYear, calendarRevision, downloadedAt },
-    reportEntries: entries, includeEvidence: details,
-    reportTitle: details ? 'Focus Work Report' : 'Student Task Focus Work Report',
+function buildMarkedWorkSummaryPdf({ student, unit, halfTerm, academicYear, calendarRevision, downloadedAt, entries }) {
+  const ukDate = value => new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London' }).format(new Date(value));
+  const reports = sortCodes(entries.map(entry => entry.taskCode)).map(taskCode => {
+    const eligible = entries.filter(entry => entry.taskCode === taskCode);
+    // WHY: Reuse the existing teacher-copy payload helpers with historical
+    // snapshots already authorized for this period. Loading today's live
+    // criterion report would leak later work or hide an earlier submitted redo.
+    const snapshots = eligible.map(entry => ({ ...entry.mission,
+      _id: entry.result.missionId, latestResultPackageId: entry.result._id,
+      evidenceCurrentExcluded: false, draftFormat: entry.result.missionType,
+      questions: entry.result.evidence?.questions || [],
+      taskFocusAssignedAt: entry.markedAt, availableOnDate: entry.markedAt,
+      createdAt: entry.result.meta?.submitTime,
+    }));
+    const selected = selectCurrentEvidenceMissions(snapshots, taskCode);
+    const source = mission => eligible.find(entry => String(entry.result._id) === String(mission?.latestResultPackageId))?.result;
+    const q5 = objectiveEvidence('Q5 Daily', selected.q5, source(selected.q5));
+    const q8 = objectiveEvidence('Q8 Revision', selected.q8, source(selected.q8));
+    const essay = essayEvidence(selected.essay, source(selected.essay));
+    const theory = theoryEvidence(selected.theory, source(selected.theory));
+    const assessmentA = objectiveEvidence('Assessment A', selected.assessmentA, source(selected.assessmentA));
+    const assessmentB = objectiveEvidence('Assessment B', selected.assessmentB, source(selected.assessmentB));
+    const wording = resolveCriterionWording(selected, taskCode, eligible[0].result.meta?.subject || 'Subject',
+      unit.criteria?.find(item => item.code === taskCode)?.description);
+    const essaySource = source(selected.essay)?.evidence;
+    // WHY: Missing feedback uses the saved Learn First instructions, never
+    // fabricated teacher advice; the original feedback stays authoritative.
+    const essayLearnFirst = essaySource?.learnFirst || essaySource?.essayLearnFirst;
+    if (!essay.teacherComment && essayLearnFirst) essay.teacherComment = `Learn First:\n${essayLearnFirst}`;
+    theory.questions.forEach((question, index) => {
+      const learnFirst = source(selected.theory)?.evidence?.questions?.[index]?.learnFirst;
+      if (!question.teacherComment && learnFirst) question.teacherComment = `Learn First:\n${learnFirst}`;
+    });
+    return {
+      student, unit, subject: { name: eligible[0].result.meta?.subject || 'Subject' }, taskCode,
+      title: `${eligible[0].result.meta?.subject || 'Subject'} - ${unit.title}`,
+      criterionWording: wording.text, criterionWordingAvailable: wording.available,
+      q5, q8, essay, theory, assessmentA, assessmentB,
+      calculation: calculateWeightedScore({ q5: q5.percent, q8: q8.percent, essay: essay.percent,
+        theory: theory.percent, assessmentA: assessmentA.percent }),
+      // WHY: A period-limited report must not claim a full qualification status
+      // from partial evidence or borrow qualifying work outside its half-term.
+      criterionStatus: { passed: false, reason: `Evidence marked in ${halfTerm.name} only. Scores use the latest marked result per stage in this period. Pending means no eligible result for that stage in this period. Every eligible attempt is retained in the activity folders and marking record. Full criterion and certification status remains available in Focus Mission.` },
+      markedWork: eligible.map(entry => ({ activity: entry.activity, resultId: String(entry.result._id),
+        submittedOn: ukDate(entry.result.meta.submitTime), markedOn: ukDate(entry.markedAt) })),
+    };
+  });
+  // WHY: Task Focus reports retain the established teacher-copy design;
+  // individual activity PDFs separately retain the saved result-report design.
+  return buildCriterionReportPdf(reports[0], {
+    reports, copyType: 'teacher', downloadedOn: ukDate(downloadedAt),
+    reportingPeriod: `${halfTerm.name} - ${academicYear}`,
+    reportingDates: `${ukDate(halfTerm.startDate)} to ${ukDate(halfTerm.endDate)}`,
+    calendarLabel: calendarRevision === 0
+      ? `England default calendar: ${academicYear === '2026-2027' ? 'teaching plans and Essex 2026/27' : academicYear === '2027-2028' ? 'Essex 2027/28' : 'predicted dates'}`
+      : `School calendar revision ${calendarRevision}`,
   });
 }
 async function buildMarkedStudentWorkArchive({ student, unit, halfTerm, academicYear, calendarRevision, results, missions,
@@ -281,7 +331,7 @@ async function buildMarkedStudentWorkArchive({ student, unit, halfTerm, academic
     // reviews belong to the marking half-term; preserve submission separately.
     if (markedOn < halfTerm.startDate || markedOn > halfTerm.endDate) continue;
     const codes = sortCodes(result.meta?.taskCodes?.length ? result.meta.taskCodes : mission.taskCodes || []);
-    for (const taskCode of codes.filter(code => /^[PMD]\d+$/.test(code))) entries.push({ taskCode, activity: markedActivity(result, mission), result, markedAt });
+    for (const taskCode of codes.filter(code => /^[PMD]\d+$/.test(code))) entries.push({ taskCode, activity: markedActivity(result, mission), mission, result, markedAt });
   }
   if (!entries.length) throw failure(404, 'No submitted and marked work for this half-term.', 'MARKED_WORK_EMPTY');
   entries.sort((a, b) => a.markedAt - b.markedAt || String(a.result._id).localeCompare(String(b.result._id)));
@@ -306,7 +356,7 @@ async function buildMarkedStudentWorkArchive({ student, unit, halfTerm, academic
     // WHY: Construct folders only after eligibility, with at least one PDF in
     // every criterion and activity. No placeholders for unsubmitted work.
     const criterion = root.folder(`${taskCode} ${halfTerm.name}`);
-    add(criterion, 'Focus Work Report.pdf', await buildMarkedWorkSummaryPdf({ ...context, entries: eligible, details: true }));
+    add(criterion, 'Focus Work Report.pdf', await buildMarkedWorkSummaryPdf({ ...context, entries: eligible }));
     for (const entry of eligible) {
       const folder = criterion.folder(entry.activity);
       // WHY: Older snapshots may omit evidence.format while preserving the
@@ -322,15 +372,18 @@ async function buildMarkedStudentWorkArchive({ student, unit, halfTerm, academic
 }
 async function exportMarkedStudentWorkArchive({ teacherId, studentId, unitId, academicYear, halfTerm: halfTermName, calendarRevision, downloadedAt = new Date() }) {
   const { student, units } = await markedArchiveContext({ teacherId, studentId });
-  const unit = units.find(item => String(item._id) === String(unitId));
-  if (!unit) throw failure(403, 'Select a unit from your assigned subjects.', 'MARKED_UNIT_ACCESS_DENIED');
+  const selectedUnit = units.find(item => String(item._id) === String(unitId));
+  if (!selectedUnit) throw failure(403, 'Select a unit from your assigned subjects.', 'MARKED_UNIT_ACCESS_DENIED');
   const calendar = (await getReportingCalendars()).find(item => item.academicYear === academicYear);
   const halfTerm = calendar?.halfTerms.find(item => item.name === halfTermName);
   if (!halfTerm) throw failure(409, 'Management must configure school half-term dates for this academic year.', 'SCHOOL_CALENDAR_NOT_CONFIGURED');
   if (calendar.revision !== Number(calendarRevision)) throw failure(409, 'School dates changed. Reopen Download Task Focus Report and try again.', 'SCHOOL_CALENDAR_CHANGED');
+  // WHY: Reuse the existing unit/objective resolver for saved curriculum and
+  // teacher wording only; answers and marking remain strictly period-scoped.
+  const unit = await resolveReportUnit(selectedUnit.subjectId, String(selectedUnit._id), undefined, { teacherId, studentId });
   const missions = await Mission.find({ studentId, subjectId: unit.subjectId, unitId: unit._id,
     $or: [{ status: 'published' }, { status: { $exists: false } }, { status: 'draft', createdBy: teacherId }],
-  }).select('_id unitId taskCodes draftFormat title').lean();
+  }).select('_id unitId taskCodes draftFormat title criterionWording assessmentSequenceByTaskCode teacherNote draftJson.criterionWording draftJson.criterionTitle draftJson.essayQuestion draftJson.question draftJson.prompt draftJson.builder.title').lean();
   // WHY: Retain every submitted attempt, including older/archived missions;
   // latestResultPackageId would lose earlier half-term evidence after a redo.
   const results = await ResultPackage.find({ studentId, subjectId: unit.subjectId,

@@ -119,6 +119,32 @@ test('term PDF keeps lengthy written answers, feedback and references with a foo
     assert.ok(bytes.toString('latin1').includes('/Subtype /Link'));assert.ok(bytes.toString('latin1').includes('https://example.org/cost'));
   }finally{await p.destroy();}
 });
+test('Task Focus ZIP report reuses teacher-copy cards and paginates long answers without changing evidence',async()=>{
+  const r=result('THEORY','2026-10-20T10:00:00Z',{questions:[{questionText:'Explain business costs.',
+    studentAnswer:`ANSWER START ${'Reliable hosting costs money and supports online sales. '.repeat(350)} ANSWER END`,
+    teacherScorePercent:70,teacherFeedback:`FEEDBACK START ${'Explain the cost with an example. '.repeat(300)} FEEDBACK END`,
+    scoredAt:'2026-11-10T12:00:00Z'}],averageTeacherScorePercent:70});
+  r.missionId='mission';
+  const entries=[{taskCode:'P3',activity:'Theory',result:r,markedAt:new Date('2026-11-10T12:00:00Z'),
+    mission:{_id:'mission',criterionWording:'Explain how online businesses operate.'}}];
+  const before=JSON.stringify(entries);
+  const bytes=await archive.buildMarkedWorkSummaryPdf({student:{name:'Grace Wesson'},unit:{unitNumber:11,title:'Business Online'},
+    halfTerm:periods[1],academicYear:'2026-2027',calendarRevision:1,downloadedAt,entries});
+  assert.equal(JSON.stringify(entries),before,'Formatting must not mutate saved result or mission evidence');
+  const p=new PDFParse({data:bytes});try{
+    const content=await p.getText();
+    for(const page of content.pages) {
+      assert.ok(page.text.includes('Autumn 2 - 2026-2027'),'Each page identifies its half-term');
+      assert.match(page.text,/Page \d+ of \d+/);
+    }
+    for(const value of ['FOCUS MISSION','LEARNING OBJECTIVE','Results overview','Essay evidence','Theory evidence',
+      'Assessment evidence','P3 score calculation','ANSWER START','ANSWER END','FEEDBACK START','FEEDBACK END',
+      'Submitted on: 20/10/2026','Marked on: 10/11/2026','Explain how online businesses operate.','Half-term evidence only'])
+      assert.ok(content.text.toLowerCase().replace(/\s+/g,'').includes(value.toLowerCase().replace(/\s+/g,'')),value);
+    assert.ok(bytes.toString('latin1').includes('/BaseFont /Helvetica'),'Existing selectable teacher-report typography');
+    assert.ok(!bytes.toString('latin1').includes('/Subtype /Image'),'Report remains selectable text, not a whole-page screenshot');
+  }finally{await p.destroy();}
+});
 test('later P/M/D codes and additional configured activities create only populated folders',async()=>{
   const student={_id:'s',name:'Synthetic'},unit={_id:'u',subjectId:'b',unitNumber:11,title:'Online'};
   const r=result('QUESTIONS','2026-09-10');Object.assign(r,{studentId:'s',subjectId:'b',missionId:'m'});
@@ -263,6 +289,12 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
         for(const id of ids) assert.ok(summary.includes(String(id)));
         for(const r of f.results.filter(r=>!ids.some(id=>String(id)===String(r._id)))) assert.ok(!summary.includes(String(r._id)));
         const detail=await pdfText(await zip.file(files[1]).async('nodebuffer'));
+        for(const text of [summary,detail]) {
+          for(const label of ['FOCUS MISSION','LEARNING OBJECTIVE','Results overview','Essay evidence','Theory evidence','Assessment evidence','P1 score calculation'])
+            assert.ok(text.replace(/\s+/g,'').includes(label.replace(/\s+/g,'')),`Existing teacher-copy design: ${label}`);
+          assert.ok(text.includes(`${periods[index].name} - 2026-2027`));
+          assert.ok(text.includes('HALF-TERM EVIDENCE ONLY'),'Period report does not invent full qualification status');
+        }
         assert.equal(detail.includes('AUTUMN TWO ESSAY'),index===1);
         assert.ok(summary.includes('DOWNLOADED'));assert.ok(summary.includes('05/12/2026'));
         assert.ok(summary.includes('MARKED PERIOD'));

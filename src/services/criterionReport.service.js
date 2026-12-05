@@ -10,7 +10,8 @@
  * Authorize the teacher/student/subject boundary, choose the newest mission in
  * each evidence stage, load only its linked result, calculate on the backend,
  * merge separate comment overrides, and render a content-only Student Copy or
- * full scoring Teacher Copy from one authoritative payload.
+ * full scoring Teacher Copy from one authoritative payload. Half-term ZIPs
+ * reuse this layout with period-scoped evidence and an explicit marking ledger.
  */
 const PDFDocument = require("pdfkit");
 const mongoose = require("mongoose");
@@ -937,7 +938,7 @@ function buildCriterionReportPdf(report, options = {}) {
     const contentWidth = doc.page.width - left - doc.page.margins.right;
     const remainingHeight = () => doc.page.height - doc.page.margins.bottom - doc.y;
     const ensureSpace = (height) => {
-      if (remainingHeight() < height) {
+      if (remainingHeight() < height && doc.y > doc.page.margins.top) {
         doc.addPage();
       }
     };
@@ -957,8 +958,8 @@ function buildCriterionReportPdf(report, options = {}) {
           .strokeColor(colors.border)
           .stroke();
         doc.font("Helvetica").fontSize(8).fillColor(colors.muted)
-          .text(`Focus Mission | ${copyLabel}`, left, footerY, {
-            width: contentWidth / 2,
+          .text(`Focus Mission | ${copyLabel}${options.reportingPeriod ? ` | ${options.reportingPeriod}` : ""}`, left, footerY, {
+            width: contentWidth * 0.8,
             lineBreak: false,
           })
           .text(`Page ${pageIndex + 1} of ${range.count}`, left + contentWidth / 2, footerY, {
@@ -1027,6 +1028,33 @@ function buildCriterionReportPdf(report, options = {}) {
       const selectedTone = tones[tone] || tones.neutral;
       const text = pdfText(value, fallback);
       const innerWidth = contentWidth - 28;
+      const maxBodyHeight = doc.page.height - doc.page.margins.top - doc.page.margins.bottom - 52;
+      doc.font("Helvetica").fontSize(10.5);
+      if (doc.heightOfString(text, { width: innerWidth, lineGap: 1.5 }) > maxBodyHeight) {
+        // WHY: Retain the existing cards at readable size for long submissions;
+        // split only oversized cards instead of shrinking or clipping answers.
+        let remaining = text;
+        let continuation = false;
+        while (remaining) {
+          let low = 1;
+          let high = remaining.length;
+          doc.font("Helvetica").fontSize(10.5);
+          while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            if (doc.heightOfString(remaining.slice(0, middle), { width: innerWidth, lineGap: 1.5 }) <= maxBodyHeight) low = middle;
+            else high = middle - 1;
+          }
+          let end = low;
+          if (end < remaining.length) {
+            const boundary = remaining.slice(0, end).search(/\s+\S*$/);
+            if (boundary > 0) end = boundary;
+          }
+          panel(`${labelText}${continuation ? " (continued)" : ""}`, remaining.slice(0, end), tone, fallback);
+          remaining = remaining.slice(end).trimStart();
+          continuation = true;
+        }
+        return;
+      }
       const totalHeight = panelHeight(value, fallback);
       const height = totalHeight - 9;
       ensureSpace(totalHeight);
@@ -1171,8 +1199,11 @@ function buildCriterionReportPdf(report, options = {}) {
       const report = reports[reportIndex];
       if (reportIndex > 0) doc.addPage();
       titleBand(report);
-      if (options.downloadedOn) {
+      if (options.downloadedOn && !options.reportingPeriod) {
         panel("Report details", [report.subject?.name, report.unit?.unitNumber ? `Unit ${report.unit.unitNumber}` : "Unit not assigned", report.unit?.title, `Downloaded: ${options.downloadedOn} (Europe/London)`].filter(Boolean).join(" | "), "neutral");
+      }
+      if (options.reportingPeriod) {
+        panel("Marked period / Downloaded", `${options.reportingPeriod} | ${options.reportingDates} (Europe/London)\nDownloaded: ${options.downloadedOn} | ${options.calendarLabel}`, "blue");
       }
       panel(
         "Learning objective",
@@ -1312,13 +1343,19 @@ function buildCriterionReportPdf(report, options = {}) {
         report.calculation.status === "pending" ? "amber" : "blue",
       );
 
-      sectionHeading(`Final ${report.taskCode} status`);
+      sectionHeading(options.reportingPeriod ? `${report.taskCode} reporting scope` : `Final ${report.taskCode} status`);
       panel(
-        report.criterionStatus.passed ? "Passed" : "Not yet achieved",
+        options.reportingPeriod ? "Half-term evidence only" : report.criterionStatus.passed ? "Passed" : "Not yet achieved",
         report.criterionStatus.reason,
         report.criterionStatus.passed ? "green" : "amber",
         "Status detail unavailable.",
       );
+      if (options.reportingPeriod) {
+        sectionHeading("Submitted and marked work");
+        for (const entry of report.markedWork || []) {
+          panel(entry.activity, `Submitted on: ${entry.submittedOn}\nMarked on: ${entry.markedOn}\nResult: ${entry.resultId}`, "neutral");
+        }
+      }
     }
     finish();
   });
