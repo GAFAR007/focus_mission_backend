@@ -938,7 +938,10 @@ function buildCriterionReportPdf(report, options = {}) {
     const contentWidth = doc.page.width - left - doc.page.margins.right;
     const remainingHeight = () => doc.page.height - doc.page.margins.bottom - doc.y;
     const ensureSpace = (height) => {
-      if (remainingHeight() < height && doc.y > doc.page.margins.top) {
+      // WHY: A question larger than a page cannot stay together. Reserve its
+      // heading/prompt instead of leaving a nearly empty page before it.
+      const required = height > doc.page.height - doc.page.margins.top - doc.page.margins.bottom ? 120 : height;
+      if (remainingHeight() < required && doc.y > doc.page.margins.top) {
         doc.addPage();
       }
     };
