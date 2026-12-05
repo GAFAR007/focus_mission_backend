@@ -13,6 +13,7 @@
  */
 const { missionDisplayName, missionName } = require("./missionNaming.service");
 const { normalizeQuestionImage, normalizeMissionPictures, assertPictureBudget } = require("./questionImage.service");
+const { normalizeLearningResourceUrl } = require("./essayContext.service");
 const xpJourneyService = require("./xpJourney.service");
 const bcrypt = require("bcryptjs");
 const Block = require("../models/Block");
@@ -4064,6 +4065,7 @@ async function reuseMissionDraft(teacherId, missionId, payload) {
     const createdMission = await Mission.create({
       studentId: targetStudentId,
       subjectId,
+      unitId: sourceMission.unitId || null,
       sessionType,
       title: assessmentCreationMetadata.title || missionName(sourceMission, namingSubject?.name || ""),
       teacherNote: sourceMission.teacherNote,
@@ -4350,6 +4352,12 @@ async function updateMission(teacherId, missionId, payload) {
       typeof payload.draftJson === "object" ?
         normalizeMissionPictures(payload.draftJson)
       : null;
+    if (mission.draftJson?.learningResourceUrl !== undefined) {
+      // WHY: Validate links at the write boundary, including non-Flutter clients.
+      mission.draftJson.learningResourceUrl = normalizeLearningResourceUrl(
+        mission.draftJson.learningResourceUrl, { strict: true },
+      );
+    }
   }
 
   if (payload.questions !== undefined) {

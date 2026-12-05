@@ -13,6 +13,9 @@
  * full scoring Teacher Copy from one authoritative payload.
  */
 const PDFDocument = require("pdfkit");
+const mongoose = require("mongoose");
+const Unit = require("../models/Unit");
+const Criterion = require("../models/Criterion");
 
 const CriterionReportDraft = require("../models/CriterionReportDraft");
 const Mission = require("../models/Mission");
@@ -368,7 +371,7 @@ async function assertTeacherSubjectAccess({ teacherId, studentId, subjectId }) {
     User.findOne({ _id: studentId, role: "student", isArchived: { $ne: true } })
       .select("name")
       .lean(),
-    Subject.findById(subjectId).select("name").lean(),
+    Subject.findById(subjectId).select("name requiredCertificationTaskCodes").lean(),
     Timetable.exists({
       studentId,
       $or: [
@@ -461,7 +464,102 @@ function stageHistory(mission, resultById, teacherById) {
   return null;
 }
 
-async function getCriterionDraftReport({ teacherId, studentId, subjectId, taskCode }) {
+// Report navigation reuses curriculum units and qualification Task Focus codes.
+// It never creates progression criteria with invented thresholds or descriptions.
+function criterionCode(criterion) {
+  return String(criterion.title || "").trim().match(/^([PMD]\d+)(?=$|[\s:–—-])/i)?.[1]?.toUpperCase() || "";
+}
+function sortedCodes(values) {
+  return [...new Set(values.map(value => String(value).toUpperCase()).filter(value => TASK_CODE_PATTERN.test(value)))]
+    .sort((a, b) => "PMD".indexOf(a[0]) - "PMD".indexOf(b[0]) || Number(a.slice(1)) - Number(b.slice(1)));
+}
+async function unitCriteria(subjectId, unit) {
+  const records = await Criterion.find({ subjectId, unitId: unit._id }).sort({ baseOrder: 1, _id: 1 }).lean();
+  const descriptions = new Map();
+  for (const record of records) {
+    const code = criterionCode(record);
+    if (!code) continue;
+    // WHY: Ambiguous saved curriculum codes require correction, never arbitrary selection.
+    if (descriptions.has(code)) throw createError(409, `More than one ${code} criterion is linked to ${unit.title}.`, "AMBIGUOUS_UNIT_CRITERION");
+    descriptions.set(code, String(record.description || record.title.replace(/^([PMD]\d+)[\s:–—-]*/i, "")).trim());
+  }
+  const availableCodes = descriptions.size ? [...descriptions.keys()] : (unit.reportTaskCodes || []);
+  return sortedCodes(availableCodes).map(code => ({
+    code, group: ({ P: "Pass", M: "Merit", D: "Distinction" })[code[0]],
+    description: descriptions.get(code) || "",
+  }));
+}
+async function resolveReportUnit(subjectId, unitId, taskCode) {
+  if (!unitId || unitId === "unassigned") return null;
+  if (!mongoose.isValidObjectId(unitId)) throw createError(400, "Select a valid unit.", "INVALID_REPORT_UNIT");
+  const unit = await Unit.findOne({ _id: unitId, subjectId }).lean();
+  if (!unit) throw createError(404, "Unit not found in the selected subject.", "REPORT_UNIT_NOT_FOUND");
+  const criteria = await unitCriteria(subjectId, unit);
+  if (taskCode && !criteria.some(item => item.code === taskCode)) {
+    throw createError(400, "This criterion does not belong to the selected unit.", "CRITERION_UNIT_MISMATCH");
+  }
+  return { ...unit, criteria };
+}
+function scopedReportDraft(document, unitId) {
+  const key = String(unitId || "unassigned");
+  const drafts = document?.unitDrafts;
+  const unitDraft = drafts instanceof Map ? drafts.get(key) : drafts?.[key];
+  if (unitDraft) return unitDraft;
+  return String(document?.legacyUnitId || "unassigned") === key ? document : null;
+}
+async function getReportNavigation({ teacherId, studentId, subjectId }) {
+  const { student, subject } = await assertTeacherSubjectAccess({ teacherId, studentId, subjectId });
+  const [units, missions, drafts] = await Promise.all([
+    Unit.find({ subjectId }).sort({ baseOrder: 1, title: 1, _id: 1 }).lean(),
+    Mission.find({ studentId, subjectId, isArchived: { $ne: true }, manualResultOnly: { $ne: true },
+      $or: [{ status: "draft", createdBy: teacherId }, { status: "published" }, { status: { $exists: false } }],
+    }).select("unitId taskCodes certificationRequiredTaskCodesSnapshot").lean(),
+    CriterionReportDraft.find({ studentId, subjectId }).select("legacyUnitId taskCode unitDrafts.unassigned").lean(),
+  ]);
+  const options = [];
+  for (const unit of units) {
+    const criteria = await unitCriteria(subjectId, unit);
+    options.push({ id: String(unit._id), title: unit.title, unitNumber: unit.unitNumber || null,
+      criteria, workCount: missions.filter(item => String(item.unitId || "") === String(unit._id)).length });
+  }
+  const unassigned = missions.filter(item => !item.unitId);
+  if (unassigned.length || drafts.some(item => !item.legacyUnitId || item.unitDrafts?.unassigned) || !options.length) {
+    const codes = sortedCodes([...(subject.requiredCertificationTaskCodes || []),
+      ...unassigned.flatMap(item => [...(item.taskCodes || []), ...(item.certificationRequiredTaskCodesSnapshot || [])]),
+      ...drafts.filter(item => !item.legacyUnitId || item.unitDrafts?.unassigned).map(item => item.taskCode)]);
+    options.push({ id: "", title: "Unit not assigned", unitNumber: null, workCount: unassigned.length,
+      criteria: codes.map(code => ({ code, group: ({ P: "Pass", M: "Merit", D: "Distinction" })[code[0]], description: "" })) });
+  }
+  return { student: { id: String(student._id), name: student.name },
+    subject: { id: String(subject._id), name: subject.name }, units: options };
+}
+async function saveReportUnitNumber({ teacherId, studentId, subjectId, unitNumber, assignUnassigned = false }) {
+  const { subject } = await assertTeacherSubjectAccess({ teacherId, studentId, subjectId });
+  const saved = await require("./reportUnit.service").saveNumberedReportUnit({
+    subject, studentId, unitNumber, assignUnassigned,
+  });
+  console.info("[criterion-report] unit_saved", { unitNumber: Number(unitNumber), linkedMissions: saved.linkedMissions });
+  return { ...saved, ...(await getReportNavigation({ teacherId, studentId, subjectId })) };
+}
+
+// WHY: Older clients do not send a unit. Preserve their single-unit reports,
+// but require an explicit selection instead of mixing evidence across units.
+async function resolveLegacyReportScope({ studentId, subjectId, taskCode, unitId }) {
+  if (unitId !== undefined && unitId !== null) return unitId;
+  const missions = await Mission.find({ studentId, subjectId, taskCodes: taskCode,
+    isArchived: { $ne: true }, manualResultOnly: { $ne: true } }).select("unitId").lean();
+  const draft = await CriterionReportDraft.findOne({ studentId, subjectId, taskCode }).select("legacyUnitId unitDrafts").lean();
+  if (missions.some(item => !item.unitId) || (draft && !draft.legacyUnitId)) return "unassigned";
+  const ids = new Set(missions.map(item => String(item.unitId)));
+  if (draft?.legacyUnitId) ids.add(String(draft.legacyUnitId));
+  for (const key of Object.keys(draft?.unitDrafts || {})) if (key !== "unassigned") ids.add(key);
+  if (ids.size > 1) throw createError(409, "Select the unit in the updated Student report before continuing.", "REPORT_UNIT_REQUIRED");
+  if (ids.size === 1) return [...ids][0];
+  const units = await Unit.find({ subjectId }).select("_id").lean();
+  return units.length === 1 ? String(units[0]._id) : "unassigned";
+}
+
+async function getCriterionDraftReport({ teacherId, studentId, subjectId, taskCode, unitId }) {
   const normalizedTaskCode = normalizeTaskCode(taskCode);
   console.info("[criterion-report] build_start", {
     teacherId,
@@ -470,11 +568,15 @@ async function getCriterionDraftReport({ teacherId, studentId, subjectId, taskCo
     taskCode: normalizedTaskCode,
   });
   const context = await assertTeacherSubjectAccess({ teacherId, studentId, subjectId });
-  const [missions, reportDraft, certifications] = await Promise.all([
+  unitId = await resolveLegacyReportScope({ studentId, subjectId, taskCode: normalizedTaskCode, unitId });
+  const unit = await resolveReportUnit(subjectId, unitId, normalizedTaskCode);
+  const scopeUnitId = unit?._id || null;
+  const [missions, draftDocument, certifications, otherUnitEvidence] = await Promise.all([
     Mission.find({
       studentId,
       subjectId,
       taskCodes: normalizedTaskCode,
+      unitId: scopeUnitId,
       taskFocusAssignedAt: { $exists: true, $ne: null },
       manualResultOnly: { $ne: true },
       isArchived: { $ne: true },
@@ -494,7 +596,10 @@ async function getCriterionDraftReport({ teacherId, studentId, subjectId, taskCo
       subjectId,
       applyAwards: false,
     }),
+    Mission.exists({ studentId, subjectId, taskCodes: normalizedTaskCode,
+      unitId: { $ne: scopeUnitId }, isArchived: { $ne: true }, manualResultOnly: { $ne: true } }),
   ]);
+  const reportDraft = scopedReportDraft(draftDocument, scopeUnitId);
   const selected = selectCurrentEvidenceMissions(missions, normalizedTaskCode);
   const selectedMissions = Object.values(selected).filter(Boolean);
   const resultIds = selectedMissions
@@ -593,21 +698,24 @@ async function getCriterionDraftReport({ teacherId, studentId, subjectId, taskCo
     q5: q5.status === "scored" ? q5.percent : null,
     q8: q8.status === "scored" ? q8.percent : null,
   });
-  const certification = certifications
+  const certification = (otherUnitEvidence ? [] : certifications)
     .flatMap((summary) => summary.evidenceRows || [])
     .find((row) => String(row.taskCode || "").toUpperCase() === normalizedTaskCode) || null;
   const criterionWording = resolveCriterionWording(
     selected,
     normalizedTaskCode,
     context.subject.name,
-    reportDraft?.criterionWording,
+    reportDraft?.criterionWording || unit?.criteria.find(item => item.code === normalizedTaskCode)?.description,
   );
 
   const report = {
     student: { id: String(context.student._id), name: context.student.name },
     subject: { id: String(context.subject._id), name: context.subject.name },
+    unit: unit ? { id: String(unit._id), title: unit.title, unitNumber: unit.unitNumber || null } : null,
+    hasSubmittedEvidence: selectedMissions.some(mission => results.some(result => resultIsLinkedAndCurrent(mission, result))),
     taskCode: normalizedTaskCode,
-    title: `${context.student.name} - ${normalizedTaskCode} ${context.subject.name} Online Report`,
+    title: `${context.subject.name} – ${unit?.title || "Unit not assigned"}`,
+    evidenceTitle: `${context.student.name} – ${normalizedTaskCode}` ,
     criterionWording: criterionWording.text,
     criterionWordingAvailable: criterionWording.available,
     q5,
@@ -631,7 +739,7 @@ async function getCriterionDraftReport({ teacherId, studentId, subjectId, taskCo
       : {
           status: "not_configured",
           passed: false,
-          reason: "This task focus is not configured in the active certification plan.",
+          reason: otherUnitEvidence ? "Certification is tracked across the subject. Unit-specific evidence is shown above." : "This task focus is not configured in the active certification plan.",
         },
     reportDraftUpdatedAt: reportDraft?.updatedAt
       ? new Date(reportDraft.updatedAt).toISOString()
@@ -705,18 +813,26 @@ async function saveCriterionReportDraft({
   subjectId,
   taskCode,
   payload,
+  unitId,
 }) {
   const normalizedTaskCode = normalizeTaskCode(taskCode);
   await assertTeacherSubjectAccess({ teacherId, studentId, subjectId });
+  unitId = await resolveLegacyReportScope({ studentId, subjectId, taskCode: normalizedTaskCode, unitId });
+  const unit = await resolveReportUnit(subjectId, unitId, normalizedTaskCode);
   const normalized = normalizeReportDraftPayload(payload);
+  const changes = { ...normalized, updatedBy: teacherId };
+  const document = await CriterionReportDraft.findOne({ studentId, subjectId, taskCode: normalizedTaskCode }).select("legacyUnitId").lean();
+  const useUnitPath = Boolean(unit || document?.legacyUnitId);
+  const key = String(unit?._id || "unassigned");
+  const set = useUnitPath ? Object.fromEntries(Object.entries({ ...changes, updatedAt: new Date() })
+    .map(([field, value]) => [`unitDrafts.${key}.${field}`, value])) : changes;
+  // WHY: Root comments belong to their explicit legacy unit; other units use
+  // separate atomic paths inside the same existing uniquely keyed document.
   await CriterionReportDraft.findOneAndUpdate(
     { studentId, subjectId, taskCode: normalizedTaskCode },
     {
-      $set: {
-        ...normalized,
-        updatedBy: teacherId,
-      },
-      $setOnInsert: { studentId, subjectId, taskCode: normalizedTaskCode },
+      $set: set,
+      $setOnInsert: { studentId, subjectId, taskCode: normalizedTaskCode, ...(useUnitPath ? { updatedBy: teacherId } : {}) },
     },
     { upsert: true, new: true, runValidators: true },
   );
@@ -731,6 +847,7 @@ async function saveCriterionReportDraft({
     studentId,
     subjectId,
     taskCode: normalizedTaskCode,
+    unitId,
   });
 }
 
@@ -847,7 +964,7 @@ function buildCriterionReportPdf(report, options = {}) {
         });
       doc.font("Helvetica").fontSize(9.5).fillColor("#DCE9FA")
         .text(
-          `${copyLabel} | ${pdfText(report.subject?.name, "Subject")} | ${pdfText(report.taskCode, "Task")}`,
+          `${copyLabel} | ${pdfText(report.student?.name, "Student")} | ${pdfText(report.taskCode, "Task")}`,
           left + 16,
           y + 65,
           { width: contentWidth - 32, lineBreak: false },
@@ -1185,7 +1302,7 @@ async function exportCriterionDraftReportPdf(args) {
   return {
     report,
     pdf: await buildCriterionReportPdf(report, { copyType }),
-    fileName: `${report.student.name}-${report.taskCode}-${copyType}-copy.pdf`
+    fileName: `${report.student.name}-${report.unit?.title || "unassigned"}-${report.taskCode}-${copyType}-copy.pdf`
       .replace(/[^a-z0-9.-]+/gi, "-")
       .replace(/-+/g, "-"),
   };
@@ -1198,10 +1315,15 @@ module.exports = {
   essayEvidence,
   exportCriterionDraftReportPdf,
   getCriterionDraftReport,
+  getReportNavigation,
+  saveReportUnitNumber,
+  scopedReportDraft,
+  resolveReportUnit,
   missionStage,
   normalizeReportCopyType,
   normalizeReportDraftPayload,
   objectiveEvidence,
+  resolveCriterionWording,
   saveCriterionReportDraft,
   selectCurrentEvidenceMissions,
   theoryEvidence,

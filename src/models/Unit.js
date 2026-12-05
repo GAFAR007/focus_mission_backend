@@ -25,6 +25,13 @@ const unitSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    // WHY: Report navigation records unit numbers without inventing progression
+    // criteria or their word-count/pass-rate settings.
+    unitNumber: { type: Number, min: 1, max: 9999 },
+    reportTaskCodes: { type: [String], default: [], validate: {
+      validator: values => values.every(value => /^[PMD]\d+$/.test(value)),
+      message: "Report criterion codes must use P, M or D followed by a number.",
+    } },
     description: {
       type: String,
       default: "",

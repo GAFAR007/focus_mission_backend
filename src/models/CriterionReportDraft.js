@@ -19,6 +19,17 @@ const theoryQuestionCommentSchema = new mongoose.Schema(
   { _id: false },
 );
 
+// WHY: Keep the existing unique report document and legacy comments intact.
+// Unit-specific overrides are atomically updated by their verified unit ID.
+const unitDraftSchema = new mongoose.Schema({
+  criterionWording: { type: String, default: "", maxlength: 5000 },
+  essayTeacherComment: { type: String, default: "", maxlength: 20000 },
+  essayNextTime: { type: String, default: "", maxlength: 20000 },
+  theoryQuestionComments: { type: [theoryQuestionCommentSchema], default: [] },
+  updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  updatedAt: { type: Date, required: true },
+}, { _id: false });
+
 const criterionReportDraftSchema = new mongoose.Schema(
   {
     studentId: {
@@ -41,6 +52,8 @@ const criterionReportDraftSchema = new mongoose.Schema(
       match: /^[PMD]\d+$/,
       index: true,
     },
+    legacyUnitId: { type: mongoose.Schema.Types.ObjectId, ref: "Unit", default: null },
+    unitDrafts: { type: Map, of: unitDraftSchema, default: undefined },
     criterionWording: { type: String, default: "", maxlength: 5000 },
     essayTeacherComment: { type: String, default: "", maxlength: 20000 },
     essayNextTime: { type: String, default: "", maxlength: 20000 },

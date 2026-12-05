@@ -179,6 +179,17 @@ router.get(
   teacherController.getStudentMissionPathway,
 );
 
+// WHY: Use the existing teacher/timetable boundary for curriculum navigation.
+router.get("/students/:id/subjects/:subjectId/report-navigation", [
+  param("id").isMongoId(), param("subjectId").isMongoId(), validateRequest,
+], teacherController.getReportNavigation);
+
+router.post("/students/:id/subjects/:subjectId/report-units", [
+  param("id").isMongoId(), param("subjectId").isMongoId(),
+  body("unitNumber").isInt({ min: 1, max: 9999 }),
+  body("assignUnassigned").optional().isBoolean({ strict: true }), validateRequest,
+], teacherController.saveReportUnitNumber);
+
 router.get(
   "/students/:id/subjects/:subjectId/task-focus/:taskCode/draft-report",
   [
@@ -187,6 +198,7 @@ router.get(
     param("taskCode")
       .matches(/^[PMD]\d+$/i)
       .withMessage("Task code must look like P1, P2, M1, or D1."),
+    query("unitId").optional().custom(value => value === "unassigned" || /^[a-fA-F0-9]{24}$/.test(value)).withMessage("Select a valid unit."),
     validateRequest,
   ],
   teacherController.getCriterionDraftReport,
@@ -218,6 +230,7 @@ router.put(
     body("theoryQuestionComments.*.comment")
       .isString()
       .withMessage("Theory report comment must be text."),
+    query("unitId").optional().custom(value => value === "unassigned" || /^[a-fA-F0-9]{24}$/.test(value)).withMessage("Select a valid unit."),
     validateRequest,
   ],
   teacherController.saveCriterionDraftReport,
@@ -235,6 +248,7 @@ router.get(
       .optional()
       .isIn(["student", "teacher"])
       .withMessage("Report copy must be student or teacher."),
+    query("unitId").optional().custom(value => value === "unassigned" || /^[a-fA-F0-9]{24}$/.test(value)).withMessage("Select a valid unit."),
     validateRequest,
   ],
   teacherController.exportCriterionDraftReportPdf,
@@ -1017,6 +1031,12 @@ router.patch(
     validateRequest,
   ],
   teacherController.updateMission,
+);
+
+router.get(
+  "/missions/:missionId/essay-context",
+  [param("missionId").isMongoId(), query("taskCodes").optional().isString().isLength({ max: 100 }), validateRequest],
+  teacherController.getEssayContext,
 );
 
 router.get(

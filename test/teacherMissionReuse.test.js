@@ -278,7 +278,7 @@ test("keeping objective order still returns independent question copies", () => 
 });
 
 test("reuse creates a new target draft with stable persisted variation", async () => {
-  const source = buildSourceMission();
+  const source = buildSourceMission({ unitId: 'unit-11' });
   const sourceSnapshot = JSON.stringify(source);
 
   await withReusePersistence(source, async (state) => {
@@ -297,6 +297,7 @@ test("reuse creates a new target draft with stable persisted variation", async (
     assert.equal(result.id, "target-mission");
     assert.equal(state.createdPayload.studentId, "target-student");
     assert.equal(state.createdPayload.subjectId, "business-subject");
+    assert.equal(state.createdPayload.unitId, 'unit-11');
     assert.deepEqual(state.createdPayload.taskCodes, ["P1", "P2"]);
     assert.ok(state.createdPayload.taskFocusAssignedAt instanceof Date);
     assert.equal(state.createdPayload.difficulty, "hard");

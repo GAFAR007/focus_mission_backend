@@ -88,6 +88,12 @@ router.get(
 );
 
 router.get(
+  "/missions/:missionId/essay-context",
+  [authorizeRoles("student"), param("missionId").isMongoId(), validateRequest],
+  studentController.getEssayContext,
+);
+
+router.get(
   "/missions/:missionId/work-draft",
   [
     authorizeRoles("student"),

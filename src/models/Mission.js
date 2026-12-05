@@ -133,6 +133,9 @@ const missionSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    // WHY: Identical Task Focus codes in different units must not share reports.
+    // Missing historical links remain unassigned until explicitly reconciled.
+    unitId: { type: mongoose.Schema.Types.ObjectId, ref: "Unit", default: null },
     sessionType: {
       type: String,
       enum: ["morning", "afternoon"],

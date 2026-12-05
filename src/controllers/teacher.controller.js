@@ -21,6 +21,7 @@ const standalonePaperSessionService = require("../services/standalonePaperSessio
 const subjectCertificationService = require("../services/subjectCertification.service");
 const teacherService = require("../services/teacher.service");
 const criterionReportService = require("../services/criterionReport.service");
+const essayContextService = require("../services/essayContext.service");
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -68,6 +69,15 @@ function buildAnalyticsMatch(req) {
   }
 
   return match;
+}
+
+async function getEssayContext(req, res, next) {
+  try {
+    res.json({ essayContext: await essayContextService.getEssayContext({
+      actorId: req.user.id, actorRole: "teacher", missionId: req.params.missionId,
+      taskCodes: req.query.taskCodes,
+    }) });
+  } catch (error) { next(error); }
 }
 
 async function getStudents(req, res, next) {
@@ -138,6 +148,23 @@ async function getStudentMissionPathway(req, res, next) {
   }
 }
 
+async function getReportNavigation(req, res, next) {
+  try {
+    res.json(await criterionReportService.getReportNavigation({
+      teacherId: req.user.id, studentId: req.params.id, subjectId: req.params.subjectId,
+    }));
+  } catch (error) { next(error); }
+}
+
+async function saveReportUnitNumber(req, res, next) {
+  try {
+    res.json(await criterionReportService.saveReportUnitNumber({
+      teacherId: req.user.id, studentId: req.params.id, subjectId: req.params.subjectId,
+      unitNumber: req.body.unitNumber, assignUnassigned: req.body.assignUnassigned === true,
+    }));
+  } catch (error) { next(error); }
+}
+
 async function getCriterionDraftReport(req, res, next) {
   try {
     const report = await criterionReportService.getCriterionDraftReport({
@@ -145,6 +172,7 @@ async function getCriterionDraftReport(req, res, next) {
       studentId: req.params.id,
       subjectId: req.params.subjectId,
       taskCode: req.params.taskCode,
+      unitId: req.query.unitId,
     });
     res.json({ report });
   } catch (error) {
@@ -159,6 +187,7 @@ async function saveCriterionDraftReport(req, res, next) {
       studentId: req.params.id,
       subjectId: req.params.subjectId,
       taskCode: req.params.taskCode,
+      unitId: req.query.unitId,
       payload: req.body,
     });
     res.json({ report });
@@ -174,6 +203,7 @@ async function exportCriterionDraftReportPdf(req, res, next) {
       studentId: req.params.id,
       subjectId: req.params.subjectId,
       taskCode: req.params.taskCode,
+      unitId: req.query.unitId,
       copyType: req.query.copy,
     });
     res.setHeader("Content-Type", "application/pdf");
@@ -960,12 +990,15 @@ async function downloadQuestionEvidence(req, res, next) {
 }
 
 module.exports = {
+  getEssayContext,
   createStudent,
   updateStudentYearGroup,
   getStudents,
   getSubjects,
   getStudentResults,
   getStudentMissionPathway,
+  getReportNavigation,
+  saveReportUnitNumber,
   getCriterionDraftReport,
   saveCriterionDraftReport,
   exportCriterionDraftReportPdf,

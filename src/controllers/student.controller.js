@@ -11,6 +11,7 @@
  */
 const studentService = require("../services/student.service");
 const missionWorkDraftService = require("../services/missionWorkDraft.service");
+const essayContextService = require("../services/essayContext.service");
 const questionEvidenceService = require("../services/questionEvidence.service");
 const standalonePaperSessionService = require("../services/standalonePaperSession.service");
 
@@ -91,6 +92,14 @@ async function completeSession(req, res, next) {
   } catch (error) {
     next(error);
   }
+}
+
+async function getEssayContext(req, res, next) {
+  try {
+    res.json({ essayContext: await essayContextService.getEssayContext({
+      actorId: req.user.id, actorRole: "student", missionId: req.params.missionId,
+    }) });
+  } catch (error) { next(error); }
 }
 
 async function getMissionWorkDraft(req, res, next) {
@@ -283,6 +292,7 @@ module.exports = {
   startSession,
   completeSession,
   getMissionWorkDraft,
+  getEssayContext,
   saveMissionWorkDraft,
   listMissionQuestionEvidence,
   uploadMissionQuestionEvidence,

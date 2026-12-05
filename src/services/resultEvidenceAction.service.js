@@ -143,6 +143,7 @@ function commonMissionCopy(sourceMission, subject = "") {
   return {
     studentId: sourceMission.studentId,
     subjectId: sourceMission.subjectId,
+    unitId: sourceMission.unitId || null,
     sessionType: sourceMission.sessionType,
     title: missionName(sourceMission, subject),
     teacherNote: sourceMission.teacherNote,
@@ -569,6 +570,7 @@ async function findStageCandidates({ mission, taskCode, session = null }) {
   let query = Mission.find({
     studentId: mission.studentId,
     subjectId: mission.subjectId,
+    unitId: mission.unitId || null,
     taskCodes: taskCode,
     manualResultOnly: { $ne: true },
     isArchived: { $ne: true },

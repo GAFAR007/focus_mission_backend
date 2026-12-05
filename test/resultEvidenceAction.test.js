@@ -119,7 +119,7 @@ function sourceResult({ stage = "THEORY" } = {}) {
 }
 
 test("Theory redo creates a zero-score current mission and exact editable answers", () => {
-  const mission = sourceMission();
+  const mission = { ...sourceMission(), unitId: 'unit-11' };
   const resultPackage = sourceResult();
   const now = new Date("2026-09-23T09:00:00.000Z");
   const redo = resultEvidenceActionService.buildRedoMissionData({
@@ -135,6 +135,7 @@ test("Theory redo creates a zero-score current mission and exact editable answer
   });
 
   assert.equal(redo.status, "published");
+  assert.equal(redo.unitId, 'unit-11');
   assert.equal(redo.latestResultPackageId, null);
   assert.equal(redo.latestScorePercent, 0);
   assert.equal(redo.latestXpEarned, 0);
