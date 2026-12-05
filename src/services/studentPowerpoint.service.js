@@ -3,7 +3,8 @@
  * WHY: Students must edit their own answers and remove support sections without
  * deleting a flattened page or changing qualification records in the app.
  * HOW: Reuse authorized unit reports, render separate named PNG sections with
- * the existing PDF tools, and package those beside native answer text boxes.
+ * the existing PDF tools, and package those beside native answer and linked
+ * reference text boxes, attached to their own Essay or Theory question.
  * Layout follows Grace_Wesson_Unit_11_Business_Online.pptx, supplied by the owner.
  */
 const PDFDocument = require('pdfkit');
@@ -207,15 +208,19 @@ function portfolioSlides({ student, reports, copyLabel }) {
         section('Original answer panel', 72, 158, 576, 292, 'MY ORIGINAL ANSWER (EDITABLE)'),
         section('Improvement area', 72, 466, 576, 174, 'MY IMPROVED ANSWER'),
         section(support.label === 'TEACHER FEEDBACK' ? 'Teacher feedback' : 'Learn First instructions', 670, 158, 536, hasReferences ? 220 : 322, support.label, comments[page] || '', 'support'),
-        // WHY: References stay beside the answer and teaching for this exact
-        // question, with independent removable images and real web hyperlinks.
-        ...(hasReferences ? safe.slice(page * 2, page * 2 + 2).map((ref, index) => ({
-          ...section(`Reference: ${ref.name}`, 670, 394 + index * 128, 536, 114,
+        // WHY: Only the reference card and attribution label are images. Its
+        // name and hyperlink remain native text, independently editable beside
+        // the answer/teaching for this exact question, including continuations.
+        ...(hasReferences ? safe.slice(page * 2, page * 2 + 2).map((ref, index) => (
+          section(`Reference card: ${ref.name}`, 670, 394 + index * 128, 536, 114,
             ref.addedByRole === 'teacher' ? 'TEACHER REFERENCE — CLICK TO OPEN' : 'STUDENT REFERENCE — CLICK TO OPEN',
-            ref.name, 'reference'), hyperlink: ref.url,
-        })) : [section('Own example or evidence area', 670, 496, 536, 144, 'MY OWN EXAMPLE OR EVIDENCE')]),
+            '', 'reference')
+        )) : [section('Own example or evidence area', 670, 496, 536, 144, 'MY OWN EXAMPLE OR EVIDENCE')]),
         footer(slides.length + 1, `${report.subject.name}  ${report.unit?.title || 'Unit not assigned'}`),
-      ], answer: { text: answers[page] || '', x: 94, y: 207, w: 532, h: 224 }, improvement: copyLabel ? { text: ' ', name: 'My improved answer (editable)', x: 94, y: 515, w: 532, h: 105 } : null, context: `${report.subject.name} / ${report.unit?.title || 'Unit not assigned'} / ${report.taskCode}` });
+      ], references: safe.slice(page * 2, page * 2 + 2).map((ref, index) => ({
+        name: `Reference: ${ref.name} (editable)`, text: ref.name, hyperlink: ref.url,
+        x: 690, y: 432 + index * 128, w: 492, h: 66, fontSize: 1200, color: '3864C5',
+      })), answer: { text: answers[page] || '', x: 94, y: 207, w: 532, h: 224 }, improvement: copyLabel ? { text: ' ', name: 'My improved answer (editable)', x: 94, y: 515, w: 532, h: 105 } : null, context: `${report.subject.name} / ${report.unit?.title || 'Unit not assigned'} / ${report.taskCode}` });
     }
   }
   for (const report of reports) {
@@ -279,10 +284,12 @@ const relXml = relations => XML + `<Relationships xmlns="${PKG}">${relations.map
 function picture(item, id, rel, hyperlinkRel) {
   return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${xml(item.name)}" descr="${xml([item.label, item.text].filter(Boolean).join('\n'))}">${hyperlinkRel ? `<a:hlinkClick r:id="${hyperlinkRel}" tooltip="${xml(item.hyperlink)}"/>` : ''}</p:cNvPr><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="${rel}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${emu(item.x)}" y="${emu(item.y)}"/><a:ext cx="${emu(item.w)}" cy="${emu(item.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
 }
-function answerShape(answer, id) {
-  // WHY: Only student writing is native editable text; no support image is
-  // grouped with it, so deleting a feedback image cannot delete an answer.
-  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${xml(answer.name || 'Student answer (editable)')}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(answer.x)}" y="${emu(answer.y)}"/><a:ext cx="${emu(answer.w)}" cy="${emu(answer.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0" tIns="0" bIns="0"><a:noAutofit/></a:bodyPr><a:lstStyle/>${String(answer.text).split('\n').map(line => `<a:p><a:pPr><a:lnSpc><a:spcPct val="120000"/></a:lnSpc></a:pPr><a:r><a:rPr lang="en-GB" sz="1350"><a:solidFill><a:srgbClr val="182E50"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t xml:space="preserve">${xml(line)}</a:t></a:r><a:endParaRPr lang="en-GB" sz="1350"/></a:p>`).join('')}</p:txBody></p:sp>`;
+function answerShape(answer, id, hyperlinkRel = null) {
+  // WHY: Answers and references are native, independent text boxes. A real
+  // run-level hyperlink survives editing/copying text in PowerPoint; deleting
+  // a support image never deletes student writing or its reference text.
+  const size = answer.fontSize || 1350;
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${xml(answer.name || 'Student answer (editable)')}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(answer.x)}" y="${emu(answer.y)}"/><a:ext cx="${emu(answer.w)}" cy="${emu(answer.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0" tIns="0" bIns="0"><a:noAutofit/></a:bodyPr><a:lstStyle/>${String(answer.text).split('\n').map(line => `<a:p><a:pPr><a:lnSpc><a:spcPct val="120000"/></a:lnSpc></a:pPr><a:r><a:rPr lang="en-GB" sz="${size}"${hyperlinkRel ? ' u="sng"' : ''}><a:solidFill><a:srgbClr val="${answer.color || '182E50'}"/></a:solidFill><a:latin typeface="Arial"/>${hyperlinkRel ? `<a:hlinkClick r:id="${hyperlinkRel}" tooltip="${xml(answer.hyperlink)}"/>` : ''}</a:rPr><a:t xml:space="preserve">${xml(line)}</a:t></a:r><a:endParaRPr lang="en-GB" sz="${size}"/></a:p>`).join('')}</p:txBody></p:sp>`;
 }
 
 async function buildStudentPowerpoint(portfolio) {
@@ -320,6 +327,11 @@ async function buildStudentPowerpoint(portfolio) {
     // WHY: The student copy includes a native writing area for improvements;
     // feedback/support images remain separate and individually replaceable.
     if (slide.improvement) body += answerShape(slide.improvement, slide.sections.length + 3);
+    for (const [referenceIndex, reference] of (slide.references || []).entries()) {
+      const rel = `reference${referenceIndex + 1}`;
+      relations.push([rel, 'hyperlink', reference.hyperlink, true]);
+      body += answerShape(reference, slide.sections.length + 4 + referenceIndex, rel);
+    }
     zip.file(`ppt/slides/slide${number}.xml`, XML + `<p:sld xmlns:p="${P}" xmlns:a="${A}" xmlns:r="${R}"><p:cSld name="${xml(slide.context || (index ? 'How to use my presentation' : 'Consolidation Sheets'))}"><p:bg><p:bgPr><a:solidFill><a:srgbClr val="F4F7FB"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>${group}${body}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
     zip.file(`ppt/slides/_rels/slide${number}.xml.rels`, relXml(relations));
     presentationRels.push([`slide${number}`, 'slide', `slides/slide${number}.xml`]);

@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const JSZip = require('jszip');
+const { XMLParser, XMLValidator } = require('fast-xml-parser');
 const service = require('../src/services/questionReference.service');
 const ppt = require('../src/services/studentPowerpoint.service');
 const { runInSchool } = require('../src/utils/schoolScope');
@@ -27,7 +28,7 @@ test('named sources validate web-only URLs without fetching them', () => {
   assert.deepEqual(service.validateReference(' A source ', ' https://example.org/a?q=one&b=two '), {name:'A source',url:'https://example.org/a?q=one&b=two'});
 });
 
-test('PowerPoint reference images have individual external clickable links', async () => {
+test('Essay and Theory references are editable text with question-specific external links', async () => {
   const sample = { student:{name:'Reference Preview'}, reports:[{taskCode:'P1',subject:{name:'Business'},unit:{title:'Online Business'},criterionWording:'Explain online business',essay:{finalEssayText:'My answer stays editable.'},essaySupport:ppt.feedbackSection('', 'Actual teaching'),
     essayReferences:[{name:'Online business source',url:'https://example.org/essay?a=1&b=2',addedByRole:'student'}],
     theoryQuestions:[{questionIndex:0,prompt:'Explain a benefit',studentAnswer:'Customers can order any time.',support:ppt.feedbackSection('Teacher advice',''),references:[{name:'Theory source',url:'https://example.org/theory',addedByRole:'teacher'}]}]}]};
@@ -38,11 +39,24 @@ test('PowerPoint reference images have individual external clickable links', asy
   for (const [slide,target] of [[3,'https://example.org/essay?a=1&amp;b=2'],[4,'https://example.org/theory']]) {
     const xml = await zip.file(`ppt/slides/slide${slide}.xml`).async('string');
     const rel = await zip.file(`ppt/slides/_rels/slide${slide}.xml.rels`).async('string');
+    assert.equal(XMLValidator.validate(xml), true);
+    assert.equal(XMLValidator.validate(rel), true);
     assert.equal((xml.match(/<a:hlinkClick/g)||[]).length,1);
     assert.match(rel,/TargetMode="External"/); assert.ok(rel.includes(target));
     assert.ok(xml.includes('Reference: ')); assert.ok(!xml.includes('<p:grpSp>'));
     assert.ok(xml.includes(slide === 3 ? 'My answer stays editable.' : 'Customers can order any time.'));
     assert.ok(xml.includes(slide === 3 ? 'Learn First instructions' : 'Teacher feedback'));
+    const parser = new XMLParser({ignoreAttributes:false,attributeNamePrefix:'@'});
+    const tree = parser.parse(xml)['p:sld']['p:cSld']['p:spTree'];
+    const shapes = [tree['p:sp']].flat();
+    const reference = shapes.find(shape => shape['p:nvSpPr']['p:cNvPr']['@name'].startsWith('Reference: '));
+    assert.ok(reference['p:nvSpPr']['p:cNvSpPr']['@txBox'], 'Reference is an editable text box');
+    const run = reference['p:txBody']['a:p']['a:r'];
+    assert.equal(run['a:t']['#text'],slide === 3 ? 'Online business source' : 'Theory source');
+    assert.equal(run['a:rPr']['a:hlinkClick']['@r:id'],'reference1', 'Hyperlink belongs to the editable text run');
+    assert.equal(run['a:rPr']['@u'],'sng');
+    assert.ok([tree['p:pic']].flat().every(pic=>!pic['p:nvPicPr']['p:cNvPr']['a:hlinkClick']), 'References are not flattened into clickable pictures');
+    assert.ok(!rel.includes(slide === 3 ? 'https://example.org/theory' : 'https://example.org/essay'), 'Another question source must not leak into this slide');
   }
   if (process.env.FOCUS_REFERENCE_SAMPLE_PATH) await require('node:fs/promises').writeFile(process.env.FOCUS_REFERENCE_SAMPLE_PATH,bytes);
 });
@@ -54,8 +68,26 @@ test('many references continue within their question slides without clipping ans
   const slides=ppt.portfolioSlides({student:{name:'Student'},reports:[{taskCode:'P2',subject:{name:'Business'},unit:{title:'Unit 11'},criterionWording:'Describe the business',essay:{finalEssayText:answer},essaySupport:ppt.feedbackSection('',teaching),essayReferences:refs,theoryQuestions:[]}]}).slice(2);
   assert.equal(slides.map(s=>s.answer.text).join(''),answer);
   assert.equal(slides.map(s=>s.sections.find(x=>x.name==='Learn First instructions').text).join(''),teaching);
-  assert.deepEqual(slides.flatMap(s=>s.sections.filter(x=>x.hyperlink).map(x=>x.hyperlink)),refs.map(r=>r.url));
+  assert.deepEqual(slides.flatMap(s=>s.references.map(x=>x.hyperlink)),refs.map(r=>r.url));
+  assert.deepEqual(slides.flatMap(s=>s.references.map(x=>x.text)),refs.map(r=>r.name));
+  for(const slide of slides) for(const ref of slide.references) assert.ok(ref.y+ref.h<=666);
   for(const slide of slides) for(const item of slide.sections) assert.ok(item.y+item.h<=720);
+});
+
+test('native reference names escape markup and unsafe links are omitted without losing answers', async () => {
+  const sample={student:{name:'Reference safety'},reports:[{taskCode:'M1',subject:{name:'Business'},unit:{title:'Unit 11'},criterionWording:'Compare businesses',essay:{finalEssayText:'My saved answer stays exact.'},essaySupport:ppt.feedbackSection('Keep this feedback.',''),essayReferences:[
+    {name:'A & B <source> "quoted"',url:'https://example.org/a?x=1&y=2',addedByRole:'teacher'},
+    {name:'Unsafe',url:'javascript:alert(1)',addedByRole:'student'},
+  ],theoryQuestions:[]}]};
+  const zip=await JSZip.loadAsync(await ppt.buildStudentPowerpoint(sample));
+  const text=await zip.file('ppt/slides/slide3.xml').async('string');
+  assert.equal(XMLValidator.validate(text),true);
+  assert.ok(text.includes('A &amp; B &lt;source&gt; &quot;quoted&quot;'));
+  assert.ok(text.includes('My saved answer stays exact.'));
+  assert.ok(!text.includes('Unsafe'));
+  const rel=await zip.file('ppt/slides/_rels/slide3.xml.rels').async('string');
+  assert.ok(rel.includes('https://example.org/a?x=1&amp;y=2'));
+  assert.ok(!rel.includes('javascript:'));
 });
 
 const uri=process.env.FOCUS_TEST_MONGO_URI;
