@@ -50,6 +50,24 @@ test('calendar requires all six unique ordered inclusive periods with real dates
     ['2026-2027',periods.map((p,i)=>i===5?{...p,endDate:'2027-09-01'}:p)],
   ]) assert.throws(()=>calendars.validateReportingCalendar(year,terms),{code:'SCHOOL_CALENDAR_INVALID'});
 });
+test('England defaults match supplied Autumn plans and published council dates, with valid predicted years',()=>{
+  const current=calendars.defaultReportingCalendar(2026);
+  assert.equal(current.revision,0);
+  assert.deepEqual(current.halfTerms,[
+    ['Autumn 1','2026-09-07','2026-10-23'],['Autumn 2','2026-11-09','2026-12-18'],
+    ['Spring 1','2027-01-04','2027-02-12'],['Spring 2','2027-02-22','2027-03-25'],
+    ['Summer 1','2027-04-12','2027-05-28'],['Summer 2','2027-06-07','2027-07-21'],
+  ].map(([name,startDate,endDate])=>({name,startDate,endDate})));
+  const next=calendars.defaultReportingCalendar(2027);
+  assert.equal(next.halfTerms[2].endDate,'2028-02-11');
+  assert.equal(next.halfTerms[3].endDate,'2028-03-31');
+  assert.equal(next.halfTerms[4].startDate,'2028-04-18');
+  assert.equal(next.halfTerms[5].endDate,'2028-07-21');
+  for(let year=2025;year<=2098;year++) {
+    const calendar=calendars.defaultReportingCalendar(year);
+    assert.deepEqual(calendars.validateReportingCalendar(calendar.academicYear,calendar.halfTerms),calendar.halfTerms);
+  }
+});
 test('fully marked accepts zero but rejects pending, partial, invalid or future marks',()=>{
   for(const type of ['QUESTIONS','THEORY','ESSAY_BUILDER']) assert.ok(archive.markedAtDownload(result(type,'2026-09-02'),downloadedAt));
   const cases=[result('THEORY','2026-09-02',{reviewStatus:'pending'}),result('THEORY','2026-09-02',{questions:[{teacherScorePercent:80},{}]}),
@@ -146,28 +164,39 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
     const opts=`teacher/students/${f.student._id}/marked-work-options`;
     const calendarPath='teacher/school-reporting-calendars';
     const url=(halfTerm='Autumn 1',unit=f.unit._id,revision=1)=>`teacher/students/${f.student._id}/marked-task-focus-work.zip?${new URLSearchParams({unitId:String(unit),academicYear:'2026-2027',halfTerm,calendarRevision:revision})}`;
-    await t.test('empty calendar stays unconfigured and only management may save exact dates',async()=>{
+    await t.test('missing school calendars use defaults and only management can save overrides',async()=>{
       const empty=await request(f.teacher,calendarPath);
       assert.equal(empty.status,200);
       assert.equal(empty.headers.get('cache-control'),'private, no-store');
-      assert.deepEqual((await empty.json()).calendars,[]);
+      const defaults=(await empty.json()).calendars;
+      assert.equal(defaults.find(c=>c.academicYear==='2026-2027').revision,0);
+      assert.equal(defaults.find(c=>c.academicYear==='2026-2027').halfTerms[1].startDate,'2026-11-09');
       assert.equal((await request(null,calendarPath)).status,401);
       assert.equal((await request(f.student,calendarPath)).status,403);
-      assert.deepEqual((await (await request(f.teacher,opts)).json()).calendars,[]);
+      assert.deepEqual((await (await request(f.teacher,opts)).json()).calendars,defaults);
       assert.equal((await request(f.teacher,url())).status,409);
+      const defaultExport=await request(f.teacher,url('Autumn 2',f.unit._id,0));
+      assert.equal(defaultExport.status,200);
+      const defaultZip=await JSZip.loadAsync(await defaultExport.arrayBuffer());
+      assertNonempty(defaultZip);
+      assert.ok(Object.keys(defaultZip.files).some(p=>p.endsWith('/Marked Theory result.pdf')));
+      assert.ok(!Object.keys(defaultZip.files).some(p=>p.endsWith('/Marked Q8 result.pdf')));
+      const defaultSummary=await pdfText(await defaultZip.file(Object.keys(defaultZip.files).find(p=>p.endsWith('/Student Task Focus Work Report.pdf'))).async('nodebuffer'));
+      assert.ok(defaultSummary.includes('England default calendar: teaching plans and Essex 2026/27'));
+      assert.equal((await scoped(()=>School.findById(school._id).lean())).reportingCalendars,undefined,'Defaults do not pretend management saved them');
       const body={expectedRevision:0,halfTerms:periods};
       assert.equal((await request(f.teacher,'management/school-reporting-calendars/2026-2027','PUT',body)).status,403);
       const response=await request(f.manager,'management/school-reporting-calendars/2026-2027','PUT',body);
       assert.equal(response.status,200,await response.clone().text());
-      assert.equal((await response.json()).calendars[0].revision,1);
+      assert.equal((await response.json()).calendars.find(c=>c.academicYear==='2026-2027').revision,1);
       assert.equal((await request(f.manager,'management/school-reporting-calendars/2026-2027','PUT',body)).status,409);
       const options=await (await request(f.teacher,opts)).json();
-      assert.deepEqual(options.units.map(u=>u.unitNumber),[11,12]);assert.deepEqual(options.calendars[0].halfTerms.map(p=>p.name),calendars.HALF_TERMS);
+      assert.deepEqual(options.units.map(u=>u.unitNumber),[11,12]);assert.deepEqual(options.calendars.find(c=>c.academicYear==='2026-2027').halfTerms.map(p=>p.name),calendars.HALF_TERMS);
       const ownCalendar=await request(f.teacher,`${calendarPath}?schoolId=${new mongoose.Types.ObjectId()}`);
       assert.equal(ownCalendar.status,200);
       assert.deepEqual((await ownCalendar.json()).calendars,options.calendars);
-      assert.equal(options.calendars[0].halfTerms[0].startDate,periods[0].startDate);
-      assert.equal(options.calendars[0].halfTerms[0].endDate,periods[0].endDate);
+      assert.equal(options.calendars.find(c=>c.academicYear==='2026-2027').halfTerms[0].startDate,periods[0].startDate);
+      assert.equal(options.calendars.find(c=>c.academicYear==='2026-2027').halfTerms[0].endDate,periods[0].endDate);
     });
     const snapshot=async()=>JSON.stringify(await Promise.all(Object.values(mongoose.models).map(model=>model.collection.find({}).sort({_id:1}).toArray())));
     const before=await snapshot();
@@ -223,6 +252,15 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
       assert.equal((await request(null,opts)).status,401);assert.equal((await request(f.student,opts)).status,403);assert.equal((await request(f.stranger,opts)).status,403);
       assert.equal((await request(f.teacher,opts.replace(String(f.student._id),String(f.other._id)))).status,403);
     });
+    await t.test('September rollover supplies new defaults while preserving saved school dates and old years',async()=>{
+      const beforeSeptember=await scoped(()=>calendars.getReportingCalendars(new Date('2028-08-31T22:30:00Z')));
+      const afterSeptember=await scoped(()=>calendars.getReportingCalendars(new Date('2028-08-31T23:30:00Z')));
+      assert.ok(!beforeSeptember.some(c=>c.academicYear==='2029-2030'));
+      assert.ok(afterSeptember.some(c=>c.academicYear==='2029-2030'&&c.revision===0));
+      const saved=afterSeptember.find(c=>c.academicYear==='2026-2027');
+      assert.equal(saved.revision,1);assert.deepEqual(saved.halfTerms,periods);
+      assert.ok(afterSeptember.some(c=>c.academicYear==='2025-2026'));
+    });
     await t.test('download headers expose the exact server filename and ZIP bytes',async()=>{
       const response=await request(f.teacher,url());assert.equal(response.status,200);
       assert.equal(response.headers.get('content-type'),'application/zip');
@@ -234,7 +272,7 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
     await t.test('calendar and work cannot cross the school boundary',async()=>{
       const foreign=await School.create({name:'Other School',xpTrackingStartedAt:new Date()});
       await runInSchool(foreign._id,async()=>{
-        assert.deepEqual(await calendars.getReportingCalendars(),[]);
+        assert.ok((await calendars.getReportingCalendars()).every(c=>c.revision===0),'Another school receives defaults, never this school override');
         await assert.rejects(archive.getMarkedArchiveOptions({teacherId:f.teacher._id,studentId:f.student._id}),{statusCode:403});
         await assert.rejects(calendars.saveReportingCalendar({managementId:f.manager._id,academicYear:'2026-2027',halfTerms:periods,expectedRevision:0}));
       });

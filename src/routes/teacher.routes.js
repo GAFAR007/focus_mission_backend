@@ -206,7 +206,8 @@ router.get('/students/:id/marked-task-focus-work.zip', [
   param('id').isMongoId(), query('unitId').isMongoId(),
   query('academicYear').matches(/^20\d{2}-20\d{2}$/),
   query('halfTerm').isIn(['Autumn 1', 'Autumn 2', 'Spring 1', 'Spring 2', 'Summer 1', 'Summer 2']),
-  query('calendarRevision').isInt({ min: 1 }), validateRequest,
+  // WHY: Revision 0 is the owner-approved default; saved school revisions start at 1.
+  query('calendarRevision').isInt({ min: 0 }), validateRequest,
 ], teacherController.exportMarkedStudentWorkArchive);
 
 router.get("/students/:id/subjects/:subjectId/report-navigation", [

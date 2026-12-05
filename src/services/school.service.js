@@ -3,7 +3,7 @@
  * WHY: Existing IDs/balances must survive while every new account has a tenant.
  * HOW: Run an idempotent startup migration before listening; resolve school from
  * persisted identity, never a client-provided school or role. Owns migration
- * access and management-approved, versioned half-term reporting calendars.
+ * access and versioned calendars; owner-approved England defaults fill missing years.
  */
 const mongoose = require('mongoose');
 const fs = require('node:fs');
@@ -112,12 +112,71 @@ function validateReportingCalendar(academicYear, halfTerms) {
     return { name, startDate, endDate };
   });
 }
-async function getReportingCalendars() {
+// WHAT: Supply the owner's secondary-school defaults without fabricating a
+// management save or overwriting a saved school calendar. Revision 0 is default.
+// WHY: The six download periods must work before management customizes dates.
+// HOW: Published Essex dates for 2026/27 and 2027/28; the supplied teaching plans
+// override 2026 Autumn starts. Other years are explicitly labelled predictions.
+// Sources: https://www.essex.gov.uk/schools-and-learning/schools/essex-school-terms-and-holidays/academic-year-2026-2027
+// https://www.essex.gov.uk/sites/default/files/2026-03/School%20Term%20Dates%202027%20to%202028.pdf
+function defaultReportingCalendar(year) {
+  const published = {
+    2026: [['2026-09-07','2026-10-23'],['2026-11-09','2026-12-18'],['2027-01-04','2027-02-12'],['2027-02-22','2027-03-25'],['2027-04-12','2027-05-28'],['2027-06-07','2027-07-21']],
+    2027: [['2027-09-01','2027-10-22'],['2027-11-01','2027-12-17'],['2028-01-04','2028-02-11'],['2028-02-21','2028-03-31'],['2028-04-18','2028-05-26'],['2028-06-05','2028-07-21']],
+  };
+  const date = (y, month, day) => new Date(Date.UTC(y, month - 1, day));
+  const shift = (d, days) => new Date(d.getTime() + days * 86400000);
+  const before = (d, weekday) => shift(d, -((d.getUTCDay() - weekday + 7) % 7));
+  const after = (d, weekday) => shift(d, (weekday - d.getUTCDay() + 7) % 7);
+  const weekday = d => [0,6].includes(d.getUTCDay()) ? after(d, 1) : d;
+  const key = d => d.toISOString().slice(0,10);
+  // WHY: Easter moves each year. A fixed March/April date would eventually put
+  // holidays inside a reporting period. Gregorian computus supplies an estimate,
+  // not a claim about an unpublished council calendar or individual INSET days.
+  const next = year + 1, a = next % 19, b = Math.floor(next / 100), c = next % 100;
+  const d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3), h = (19*a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4), k = c % 4, l = (32 + 2*e + 2*i - h - k) % 7;
+  const m = Math.floor((a + 11*h + 22*l) / 451), n = h + l - 7*m + 114;
+  const easter = date(next, Math.floor(n / 31), n % 31 + 1);
+  const springEnd = shift(easter, easter.getUTCMonth() === 3 && easter.getUTCDate() >= 10 ? -16 : -3);
+  const octoberBreak = before(date(year,10,31),1);
+  const februaryBreak = before(date(next,2,15),1);
+  const mayBreak = before(date(next,5,31),1);
+  let summerEnd = date(next,7,22);
+  while ([0,6].includes(summerEnd.getUTCDay())) summerEnd = shift(summerEnd,-1);
+  const predicted = [
+    [weekday(date(year,9,1)),shift(octoberBreak,-3)],
+    [shift(octoberBreak,7),before(date(year,12,20),5)],
+    [weekday(date(next,1,4)),shift(februaryBreak,-3)],
+    [shift(februaryBreak,7),springEnd],
+    [shift(springEnd,18),shift(mayBreak,-3)],
+    [shift(mayBreak,7),summerEnd],
+  ].map(range => range.map(key));
+  const academicYear = `${year}-${next}`;
+  return { academicYear, revision: 0, updatedAt: null,
+    halfTerms: validateReportingCalendar(academicYear, (published[year] || predicted)
+      .map(([startDate,endDate],index)=>({name:HALF_TERMS[index],startDate,endDate}))) };
+}
+async function getReportingCalendars(now = new Date()) {
   const school = await School.findOne({ _id: schoolId(), active: true }).select('reportingCalendars').lean();
   if (!school) throw scopeError('This account has no active school.');
-  return Object.entries(school.reportingCalendars || {}).sort(([a], [b]) => b.localeCompare(a))
-    .map(([academicYear, value]) => ({ academicYear, revision: value.revision,
-      halfTerms: value.halfTerms, updatedAt: value.updatedAt }));
+  const saved = school.reportingCalendars || {};
+  const parts = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/London',year:'numeric',month:'numeric'}).formatToParts(now);
+  const year = Number(parts.find(p=>p.type==='year').value);
+  const current = Number(parts.find(p=>p.type==='month').value) >= 9 ? year : year - 1;
+  const calendars = new Map();
+  // WHY: Advance automatically each September, retaining earlier default years
+  // for historical exports. No writes, scheduled resets or erased overrides.
+  for (let start = 2025; start <= Math.min(2098, current + 1); start++) {
+    const calendar = defaultReportingCalendar(start);
+    calendars.set(calendar.academicYear, calendar);
+  }
+  for (const [academicYear,value] of Object.entries(saved)) {
+    calendars.set(academicYear, {academicYear,revision:value.revision,
+      halfTerms:value.halfTerms,updatedAt:value.updatedAt});
+  }
+  return [...calendars.values()].sort((a,b)=>b.academicYear.localeCompare(a.academicYear));
 }
 async function saveReportingCalendar({ managementId, academicYear, halfTerms, expectedRevision }) {
   // WHY: The original persisted management identity, not an assumed role or
@@ -136,5 +195,5 @@ async function saveReportingCalendar({ managementId, academicYear, halfTerms, ex
   console.info('[school-calendar] saved', { academicYear, revision: expectedRevision + 1 });
   return getReportingCalendars();
 }
-module.exports = { HALF_TERMS, validateReportingCalendar, getReportingCalendars, saveReportingCalendar,
+module.exports = { defaultReportingCalendar, HALF_TERMS, validateReportingCalendar, getReportingCalendars, saveReportingCalendar,
   migrateCurrentSchool, currentSchool, resolveIdentitySchool, forEachActiveSchool };

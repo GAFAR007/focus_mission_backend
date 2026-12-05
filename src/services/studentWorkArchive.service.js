@@ -274,7 +274,7 @@ function buildMarkedWorkSummaryPdf({ student, unit, halfTerm, academicYear, cale
     doc.moveDown(0.5).font('Helvetica').fontSize(11).fillColor('#17243A');
     for (const line of [student.name, unitLabel(unit), `${academicYear} - ${halfTerm.name}`,
       `Marked period: ${ukDate(halfTerm.startDate)} to ${ukDate(halfTerm.endDate)} inclusive (Europe/London)`,
-      `School calendar revision: ${calendarRevision}`, `Downloaded: ${ukDate(downloadedAt)} (Europe/London)`]) doc.text(line);
+      calendarRevision === 0 ? `England default calendar: ${academicYear === '2026-2027' ? 'teaching plans and Essex 2026/27' : academicYear === '2027-2028' ? 'Essex 2027/28' : 'predicted dates'}` : `School calendar revision: ${calendarRevision}`, `Downloaded: ${ukDate(downloadedAt)} (Europe/London)`]) doc.text(line);
     for (const entry of entries) {
       if (doc.y > doc.page.height - 180) doc.addPage();
       doc.moveDown().font('Helvetica-Bold').fontSize(14).text(`${entry.taskCode} - ${entry.activity}`);
