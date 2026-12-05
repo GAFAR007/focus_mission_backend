@@ -15,6 +15,7 @@ const mongoose = require("mongoose");
 const SessionLog = require("../models/SessionLog");
 const resultService = require("../services/result.service");
 const resultEvidenceActionService = require("../services/resultEvidenceAction.service");
+const questionReferenceService = require("../services/questionReference.service");
 const questionEvidenceService = require("../services/questionEvidence.service");
 const standalonePaperService = require("../services/standalonePaper.service");
 const standalonePaperSessionService = require("../services/standalonePaperSession.service");
@@ -22,6 +23,8 @@ const subjectCertificationService = require("../services/subjectCertification.se
 const teacherService = require("../services/teacher.service");
 const criterionReportService = require("../services/criterionReport.service");
 const essayContextService = require("../services/essayContext.service");
+const studentPowerpointService = require("../services/studentPowerpoint.service");
+const studentWorkArchiveService = require("../services/studentWorkArchive.service");
 
 const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -153,6 +156,43 @@ async function getReportNavigation(req, res, next) {
     res.json(await criterionReportService.getReportNavigation({
       teacherId: req.user.id, studentId: req.params.id, subjectId: req.params.subjectId,
     }));
+  } catch (error) { next(error); }
+}
+
+async function exportStudentPowerpoint(req, res, next) {
+  try {
+    // WHY: A malformed ID must never reach the evidence queries. Teacher and
+    // school ownership are enforced by middleware and the export service.
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      throw createError(400, "Valid student id is required.");
+    }
+    const exported = await studentPowerpointService.exportStudentPowerpoint({
+      teacherId: req.user.id, studentId: req.params.id,
+    });
+    res.setHeader("Content-Type", exported.mimeType);
+    res.setHeader("Content-Length", String(exported.bytes.length));
+    res.setHeader("Content-Disposition", `attachment; filename="${exported.fileName}"`);
+    // WHY: Downloaded qualification work must not be cached by shared proxies.
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(exported.bytes);
+  } catch (error) { next(error); }
+}
+
+async function exportStudentWorkArchive(req, res, next) {
+  try {
+    // WHY: Validate before querying qualification records; the service also
+    // enforces teacher assignment, timetable ownership and exact unit scope.
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      throw createError(400, "Valid student id is required.");
+    }
+    const exported = await studentWorkArchiveService.exportStudentWorkArchive({
+      teacherId: req.user.id, studentId: req.params.id,
+    });
+    res.setHeader("Content-Type", exported.mimeType);
+    res.setHeader("Content-Length", String(exported.bytes.length));
+    res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(exported.fileName)}`);
+    res.setHeader("Cache-Control", "private, no-store");
+    res.send(exported.bytes);
   } catch (error) { next(error); }
 }
 
@@ -989,7 +1029,42 @@ async function downloadQuestionEvidence(req, res, next) {
   }
 }
 
+
+async function getQuestionReference(req, res, next) {
+  try {
+    const result = await questionReferenceService.getQuestionReferences({
+      actorId: req.user.id, actorRole: req.user.role,
+      missionId: req.params.missionId, questionIndex: Number(req.params.questionIndex),
+      referenceId: req.params.referenceId, name: req.body?.name, url: req.body?.url,
+    });
+    res.json({ success: true, ...result });
+  } catch (error) { next(error); }
+}
+
+async function addQuestionReference(req, res, next) {
+  try {
+    const result = await questionReferenceService.addQuestionReference({
+      actorId: req.user.id, actorRole: req.user.role,
+      missionId: req.params.missionId, questionIndex: Number(req.params.questionIndex),
+      referenceId: req.params.referenceId, name: req.body?.name, url: req.body?.url,
+    });
+    res.json({ success: true, ...result });
+  } catch (error) { next(error); }
+}
+
+async function removeQuestionReference(req, res, next) {
+  try {
+    const result = await questionReferenceService.removeQuestionReference({
+      actorId: req.user.id, actorRole: req.user.role,
+      missionId: req.params.missionId, questionIndex: Number(req.params.questionIndex),
+      referenceId: req.params.referenceId, name: req.body?.name, url: req.body?.url,
+    });
+    res.json({ success: true, ...result });
+  } catch (error) { next(error); }
+}
+
 module.exports = {
+  getQuestionReference, addQuestionReference, removeQuestionReference,
   getEssayContext,
   createStudent,
   updateStudentYearGroup,
@@ -998,6 +1073,8 @@ module.exports = {
   getStudentResults,
   getStudentMissionPathway,
   getReportNavigation,
+  exportStudentPowerpoint,
+  exportStudentWorkArchive,
   saveReportUnitNumber,
   getCriterionDraftReport,
   saveCriterionDraftReport,

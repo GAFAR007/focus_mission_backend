@@ -419,4 +419,20 @@ router.post(
   studentController.completeSession,
 );
 
+// WHY: Validate shape before services authorize the school, student and lesson.
+router.get('/missions/:missionId/questions/:questionIndex/references', [
+  authorizeRoles('student'), param('missionId').isMongoId(),
+  param('questionIndex').isInt({ min: 0, max: 9 }), validateRequest,
+], studentController.getQuestionReference);
+router.post('/missions/:missionId/questions/:questionIndex/references', [
+  authorizeRoles('student'), param('missionId').isMongoId(),
+  param('questionIndex').isInt({ min: 0, max: 9 }),
+  body('name').isString().trim().isLength({ min: 1, max: 160 }),
+  body('url').isString().trim().isLength({ min: 1, max: 2048 }), validateRequest,
+], studentController.addQuestionReference);
+router.delete('/missions/:missionId/questions/:questionIndex/references/:referenceId', [
+  authorizeRoles('student'), param('missionId').isMongoId(),
+  param('questionIndex').isInt({ min: 0, max: 9 }), param('referenceId').isMongoId(), validateRequest,
+], studentController.removeQuestionReference);
+
 module.exports = router;

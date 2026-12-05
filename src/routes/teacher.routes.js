@@ -180,6 +180,15 @@ router.get(
 );
 
 // WHY: Use the existing teacher/timetable boundary for curriculum navigation.
+router.get("/students/:id/consolidation.pptx", [
+  param("id").isMongoId().withMessage("Valid student id is required."), validateRequest,
+], teacherController.exportStudentPowerpoint);
+
+// WHY: Exports retain the same teacher/school boundary as the report screen.
+router.get("/students/:id/task-focus-work.zip", [
+  param("id").isMongoId().withMessage("Valid student id is required."), validateRequest,
+], teacherController.exportStudentWorkArchive);
+
 router.get("/students/:id/subjects/:subjectId/report-navigation", [
   param("id").isMongoId(), param("subjectId").isMongoId(), validateRequest,
 ], teacherController.getReportNavigation);
@@ -1617,5 +1626,21 @@ router.get(
   ],
   teacherController.getResultScreenshot,
 );
+
+// WHY: Validate shape before services authorize the school, student and lesson.
+router.get('/missions/:missionId/questions/:questionIndex/references', [
+  authorizeRoles('teacher'), param('missionId').isMongoId(),
+  param('questionIndex').isInt({ min: 0, max: 9 }), validateRequest,
+], teacherController.getQuestionReference);
+router.post('/missions/:missionId/questions/:questionIndex/references', [
+  authorizeRoles('teacher'), param('missionId').isMongoId(),
+  param('questionIndex').isInt({ min: 0, max: 9 }),
+  body('name').isString().trim().isLength({ min: 1, max: 160 }),
+  body('url').isString().trim().isLength({ min: 1, max: 2048 }), validateRequest,
+], teacherController.addQuestionReference);
+router.delete('/missions/:missionId/questions/:questionIndex/references/:referenceId', [
+  authorizeRoles('teacher'), param('missionId').isMongoId(),
+  param('questionIndex').isInt({ min: 0, max: 9 }), param('referenceId').isMongoId(), validateRequest,
+], teacherController.removeQuestionReference);
 
 module.exports = router;

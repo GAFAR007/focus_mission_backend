@@ -11,6 +11,18 @@
  */
 const mongoose = require("mongoose");
 
+// WHY: References are attributed question metadata, separate from immutable
+// answers/results; teachers may add sources during review without rescoring.
+const questionReferenceSchema = new mongoose.Schema({
+  questionIndex: { type: Number, required: true, min: 0, max: 9 },
+  questionId: { type: String, default: "", maxlength: 160 },
+  name: { type: String, required: true, maxlength: 160 },
+  url: { type: String, required: true, maxlength: 2048 },
+  addedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+  addedByRole: { type: String, enum: ["student", "teacher"], required: true },
+  addedAt: { type: Date, default: Date.now },
+});
+
 const missionQuestionSchema = new mongoose.Schema(
   {
     id: {
@@ -121,6 +133,7 @@ const missionQuestionSchema = new mongoose.Schema(
 
 const missionSchema = new mongoose.Schema(
   {
+    questionReferences: { type: [questionReferenceSchema], default: [] },
     studentId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",

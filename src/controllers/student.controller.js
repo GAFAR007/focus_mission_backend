@@ -12,6 +12,7 @@
 const studentService = require("../services/student.service");
 const missionWorkDraftService = require("../services/missionWorkDraft.service");
 const essayContextService = require("../services/essayContext.service");
+const questionReferenceService = require("../services/questionReference.service");
 const questionEvidenceService = require("../services/questionEvidence.service");
 const standalonePaperSessionService = require("../services/standalonePaperSession.service");
 
@@ -283,7 +284,42 @@ async function submitStandalonePaperSession(req, res, next) {
   }
 }
 
+
+async function getQuestionReference(req, res, next) {
+  try {
+    const result = await questionReferenceService.getQuestionReferences({
+      actorId: req.user.id, actorRole: req.user.role,
+      missionId: req.params.missionId, questionIndex: Number(req.params.questionIndex),
+      referenceId: req.params.referenceId, name: req.body?.name, url: req.body?.url,
+    });
+    res.json({ success: true, ...result });
+  } catch (error) { next(error); }
+}
+
+async function addQuestionReference(req, res, next) {
+  try {
+    const result = await questionReferenceService.addQuestionReference({
+      actorId: req.user.id, actorRole: req.user.role,
+      missionId: req.params.missionId, questionIndex: Number(req.params.questionIndex),
+      referenceId: req.params.referenceId, name: req.body?.name, url: req.body?.url,
+    });
+    res.json({ success: true, ...result });
+  } catch (error) { next(error); }
+}
+
+async function removeQuestionReference(req, res, next) {
+  try {
+    const result = await questionReferenceService.removeQuestionReference({
+      actorId: req.user.id, actorRole: req.user.role,
+      missionId: req.params.missionId, questionIndex: Number(req.params.questionIndex),
+      referenceId: req.params.referenceId, name: req.body?.name, url: req.body?.url,
+    });
+    res.json({ success: true, ...result });
+  } catch (error) { next(error); }
+}
+
 module.exports = {
+  getQuestionReference, addQuestionReference, removeQuestionReference,
   getDashboard,
   getResultReport,
   getSubjectReport,
