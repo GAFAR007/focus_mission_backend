@@ -1,5 +1,5 @@
 /**
- * WHAT: Exports a teacher's assigned student's consolidation work as PowerPoint.
+ * WHAT: Exports authorized consolidation and editable student PowerPoint copies.
  * WHY: Students must edit their own answers and remove support sections without
  * deleting a flattened page or changing qualification records in the app.
  * HOW: Reuse authorized unit reports, render separate named PNG sections with
@@ -15,6 +15,8 @@ const Timetable = require('../models/Timetable');
 const Subject = require('../models/Subject');
 const Mission = require('../models/Mission');
 const ResultPackage = require('../models/ResultPackage');
+const Unit = require('../models/Unit');
+const resultService = require('./result.service');
 const { referencesFor, validateReference } = require('./questionReference.service');
 const reportService = require('./criterionReport.service');
 
@@ -97,7 +99,7 @@ function feedbackSection(comment, learning, nextTime = '') {
   };
 }
 
-async function loadStudentPortfolio({ teacherId, studentId }) {
+async function loadStudentPortfolio({ teacherId, studentId, subjectId: selectedSubjectId, unitId: selectedUnitId, taskCode: selectedTaskCode }) {
   console.info('[student-powerpoint] load_start');
   const [teacher, student] = await Promise.all([
     User.findOne({ _id: teacherId, role: 'teacher', assignedStudents: studentId }).select('_id').lean(),
@@ -113,13 +115,15 @@ async function loadStudentPortfolio({ teacherId, studentId }) {
     String(entry.morningTeacherId) === String(teacherId) ? String(entry.morningSubject || '') : '',
     String(entry.afternoonTeacherId) === String(teacherId) ? String(entry.afternoonSubject || '') : '',
   ]).filter(Boolean))];
-  const subjects = await Subject.find({ _id: { $in: subjectIds } }).sort({ name: 1 }).select('name').lean();
+  const subjects = await Subject.find({ _id: { $in: subjectIds.filter(id => !selectedSubjectId || id === String(selectedSubjectId)) } }).sort({ name: 1 }).select('name').lean();
   const reports = [];
   for (const subject of subjects) {
     const subjectId = String(subject._id);
     const navigation = await reportService.getReportNavigation({ teacherId, studentId, subjectId });
     for (const unit of navigation.units) {
+      if (selectedUnitId !== undefined && String(unit.id || 'unassigned') !== selectedUnitId) continue;
       for (const taskCode of sortCodes(unit.criteria.map(criterion => criterion.code))) {
+        if (selectedTaskCode && taskCode !== selectedTaskCode) continue;
         // WHY: Explicit unit IDs prevent the same P1 from mixing two units.
         // Reuse current-attempt selection, comments and scoring without writes.
         const report = await reportService.getCriterionDraftReport({ teacherId, studentId, subjectId, unitId: unit.id || 'unassigned', taskCode });
@@ -165,12 +169,12 @@ function section(name, x, y, w, h, label = '', text = '', kind = 'panel') {
   return { name, x, y, w, h, label, text, kind };
 }
 
-function portfolioSlides({ student, reports }) {
+function portfolioSlides({ student, reports, copyLabel }) {
   const slides = [];
   const footer = (page, subject = '') => section('Student and page footer', 52, 674, 1176, 40, '', `${student.name.toUpperCase()}  ${subject.toUpperCase()}  STUDENT PROJECT`, 'footer');
   slides.push({ sections: [
     section('Project label', 76, 76, 310, 44, '', 'MY LEARNING PROJECT', 'tag'),
-    section('Title', 76, 156, 1128, 84, '', 'Consolidation Sheets', 'title'),
+    section('Title', 76, 156, 1128, 84, '', copyLabel || 'Consolidation Sheets', 'title'),
     section('Student profile', 80, 320, 1120, 64, '', student.name, 'subtitle'),
     section('Project introduction', 76, 420, 1128, 120, '', 'I will use feedback to improve my answers and add new work as I finish each criterion.'),
     footer(1),
@@ -211,13 +215,13 @@ function portfolioSlides({ student, reports }) {
             ref.name, 'reference'), hyperlink: ref.url,
         })) : [section('Own example or evidence area', 670, 496, 536, 144, 'MY OWN EXAMPLE OR EVIDENCE')]),
         footer(slides.length + 1, `${report.subject.name}  ${report.unit?.title || 'Unit not assigned'}`),
-      ], answer: { text: answers[page] || '', x: 94, y: 207, w: 532, h: 224 }, context: `${report.subject.name} / ${report.unit?.title || 'Unit not assigned'} / ${report.taskCode}` });
+      ], answer: { text: answers[page] || '', x: 94, y: 207, w: 532, h: 224 }, improvement: copyLabel ? { text: ' ', name: 'My improved answer (editable)', x: 94, y: 515, w: 532, h: 105 } : null, context: `${report.subject.name} / ${report.unit?.title || 'Unit not assigned'} / ${report.taskCode}` });
     }
   }
   for (const report of reports) {
-    addWork(report, `My first ${report.taskCode} answer`, `Learning objective: ${report.criterionWording}`, report.essay.finalEssayText, report.essaySupport, report.essayReferences);
+    if (report.includeEssay !== false) addWork(report, report.taskCode === 'My work' ? 'My first answer' : `My first ${report.taskCode} answer`, `Learning objective: ${report.criterionWording}`, report.essay.finalEssayText, report.essaySupport, report.essayReferences);
     for (const question of report.theoryQuestions) addWork(report,
-      `My ${report.taskCode} Theory answer ${question.questionIndex + 1}`,
+      question.title || `My ${report.taskCode} Theory answer ${question.questionIndex + 1}`,
       `Learning objective: ${report.criterionWording}\nQuestion: ${question.prompt}`,
       question.studentAnswer, question.support, question.references);
   }
@@ -278,7 +282,7 @@ function picture(item, id, rel, hyperlinkRel) {
 function answerShape(answer, id) {
   // WHY: Only student writing is native editable text; no support image is
   // grouped with it, so deleting a feedback image cannot delete an answer.
-  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Student answer (editable)"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(answer.x)}" y="${emu(answer.y)}"/><a:ext cx="${emu(answer.w)}" cy="${emu(answer.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0" tIns="0" bIns="0"><a:noAutofit/></a:bodyPr><a:lstStyle/>${String(answer.text).split('\n').map(line => `<a:p><a:pPr><a:lnSpc><a:spcPct val="120000"/></a:lnSpc></a:pPr><a:r><a:rPr lang="en-GB" sz="1350"><a:solidFill><a:srgbClr val="182E50"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t xml:space="preserve">${xml(line)}</a:t></a:r><a:endParaRPr lang="en-GB" sz="1350"/></a:p>`).join('')}</p:txBody></p:sp>`;
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${xml(answer.name || 'Student answer (editable)')}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(answer.x)}" y="${emu(answer.y)}"/><a:ext cx="${emu(answer.w)}" cy="${emu(answer.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0" tIns="0" bIns="0"><a:noAutofit/></a:bodyPr><a:lstStyle/>${String(answer.text).split('\n').map(line => `<a:p><a:pPr><a:lnSpc><a:spcPct val="120000"/></a:lnSpc></a:pPr><a:r><a:rPr lang="en-GB" sz="1350"><a:solidFill><a:srgbClr val="182E50"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t xml:space="preserve">${xml(line)}</a:t></a:r><a:endParaRPr lang="en-GB" sz="1350"/></a:p>`).join('')}</p:txBody></p:sp>`;
 }
 
 async function buildStudentPowerpoint(portfolio) {
@@ -313,6 +317,9 @@ async function buildStudentPowerpoint(portfolio) {
       body += picture(item, imageIndex + 2, rel, hyperlinkRel);
     }
     if (slide.answer) body += answerShape(slide.answer, slide.sections.length + 2);
+    // WHY: The student copy includes a native writing area for improvements;
+    // feedback/support images remain separate and individually replaceable.
+    if (slide.improvement) body += answerShape(slide.improvement, slide.sections.length + 3);
     zip.file(`ppt/slides/slide${number}.xml`, XML + `<p:sld xmlns:p="${P}" xmlns:a="${A}" xmlns:r="${R}"><p:cSld name="${xml(slide.context || (index ? 'How to use my presentation' : 'Consolidation Sheets'))}"><p:bg><p:bgPr><a:solidFill><a:srgbClr val="F4F7FB"/></a:solidFill><a:effectLst/></p:bgPr></p:bg><p:spTree>${group}${body}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
     zip.file(`ppt/slides/_rels/slide${number}.xml.rels`, relXml(relations));
     presentationRels.push([`slide${number}`, 'slide', `slides/slide${number}.xml`]);
@@ -333,8 +340,58 @@ async function buildStudentPowerpoint(portfolio) {
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
+async function exportCriterionStudentPowerpoint(args) {
+  // WHY: Resolve the exact unit through the existing authorized report service;
+  // repeated P1 codes must never make this button export another unit's work.
+  const report = await reportService.getCriterionDraftReport(args);
+  const portfolio = await loadStudentPortfolio({ ...args, taskCode: report.taskCode,
+    unitId: report.unit?.id || 'unassigned' });
+  if (portfolio.reports.length !== 1) throw fail(404, 'This Task Focus is no longer available. Reload the report.', 'STUDENT_COPY_NOT_FOUND');
+  return { bytes: await buildStudentPowerpoint({ ...portfolio, copyLabel: 'Student copy' }),
+    fileName: `${report.student.name}-${report.unit?.title || 'Unassigned'}-${report.taskCode}-Student-copy.pptx`.replace(/[^a-z0-9.-]+/gi, '-'), mimeType: MIME };
+}
+
+function resultPortfolio(result, mission = {}, unit = null) {
+  const evidence = result.evidence || {};
+  const essay = result.missionType === 'ESSAY_BUILDER';
+  const theory = result.missionType === 'THEORY';
+  const taskCode = (result.meta?.taskCodes || []).join(', ') || 'My work';
+  // WHY: Use the exact authorized result snapshot, including its saved teaching.
+  // Current mission references are included only for that same saved attempt.
+  const current = String(mission.latestResultPackageId || '') === String(result.id || result._id || '');
+  const refs = index => current ? referencesFor(mission, index) : [];
+  const report = { taskCode, subject: { name: result.meta?.subject || 'Subject' },
+    unit, criterionWording: evidence.criterionWording || result.meta?.missionTitle || 'My submitted work',
+    includeEssay: essay, essay: { finalEssayText: String(evidence.finalEssayText || '') },
+    essaySupport: feedbackSection(evidence.teacherReview?.teacherFeedback,
+      (evidence.perSentence || []).flatMap(sentence => sentence.learnFirstBullets || []).join('\n\n')),
+    essayReferences: refs(0),
+    theoryQuestions: essay ? [] : (evidence.questions || []).map((question, index) => ({
+      questionIndex: index, title: `${theory ? 'Theory question' : 'Question'} ${index + 1}`,
+      prompt: question.questionText || question.prompt || '',
+      studentAnswer: String(question.studentAnswer ?? question.selectedAnswer ??
+        (Number.isInteger(question.selectedIndex) ? question.options?.[question.selectedIndex] ?? '' : '')),
+      support: feedbackSection(question.teacherFeedback, question.learnFirst || ''), references: refs(index),
+    })),
+  };
+  return { student: { name: result.meta?.studentName || 'Student' }, reports: [report], copyLabel: 'Student copy' };
+}
+
+async function exportOwnStudentPowerpoint({ studentId, resultPackageId }) {
+  // WHY: Reuse the student's result permission boundary. Never impersonate its
+  // teacher or expose private report drafts through a student download.
+  const result = await resultService.getResultPackageForStudent({ studentId, resultPackageId });
+  if (!['THEORY', 'ESSAY_BUILDER'].includes(result.missionType)) {
+    throw fail(400, 'Editable student copies are available for Essay and Theory results.', 'STUDENT_COPY_UNAVAILABLE');
+  }
+  const mission = await Mission.findOne({ _id: result.missionId, studentId }).select('questions draftFormat latestResultPackageId questionReferences unitId subjectId').lean();
+  const unit = mission?.unitId ? await Unit.findOne({ _id: mission.unitId, subjectId: mission.subjectId }).select('title unitNumber').lean() : null;
+  return { bytes: await buildStudentPowerpoint(resultPortfolio(result, mission || {}, unit)),
+    fileName: `${result.meta?.studentName || 'Student'}-${result.meta?.missionTitle || 'Result'}-Student-copy.pptx`.replace(/[^a-z0-9.-]+/gi, '-'), mimeType: MIME };
+}
+
 async function exportStudentPowerpoint(args) {
   const portfolio = await loadStudentPortfolio(args);
   return { bytes: await buildStudentPowerpoint(portfolio), fileName: `${portfolio.student.name}-Consolidation.pptx`.replace(/[^a-z0-9.-]+/gi, '-'), mimeType: MIME };
 }
-module.exports = { MIME, sortCodes, splitText, learnFirstText, feedbackSection, portfolioSlides, loadStudentPortfolio, buildStudentPowerpoint, exportStudentPowerpoint };
+module.exports = { exportCriterionStudentPowerpoint, exportOwnStudentPowerpoint, resultPortfolio, MIME, sortCodes, splitText, learnFirstText, feedbackSection, portfolioSlides, loadStudentPortfolio, buildStudentPowerpoint, exportStudentPowerpoint };

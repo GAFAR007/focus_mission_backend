@@ -159,6 +159,19 @@ async function getReportNavigation(req, res, next) {
   } catch (error) { next(error); }
 }
 
+async function exportCriterionStudentPowerpoint(req, res, next) {
+  try {
+    const exported = await studentPowerpointService.exportCriterionStudentPowerpoint({
+      teacherId: req.user.id, studentId: req.params.id, subjectId: req.params.subjectId,
+      unitId: req.query.unitId, taskCode: req.params.taskCode,
+    });
+    res.setHeader('Content-Type', exported.mimeType);
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.fileName}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(exported.bytes);
+  } catch (error) { next(error); }
+}
+
 async function exportStudentPowerpoint(req, res, next) {
   try {
     // WHY: A malformed ID must never reach the evidence queries. Teacher and
@@ -1064,6 +1077,7 @@ async function removeQuestionReference(req, res, next) {
 }
 
 module.exports = {
+  exportCriterionStudentPowerpoint,
   getQuestionReference, addQuestionReference, removeQuestionReference,
   getEssayContext,
   createStudent,

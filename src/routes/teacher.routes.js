@@ -245,6 +245,14 @@ router.put(
   teacherController.saveCriterionDraftReport,
 );
 
+// WHY: Editable copies use the same exact student/subject/unit report scope.
+router.get('/students/:id/subjects/:subjectId/task-focus/:taskCode/student-copy.pptx', [
+  param('id').isMongoId(), param('subjectId').isMongoId(),
+  param('taskCode').matches(/^[PMD]\d+$/i),
+  query('unitId').optional().custom(value => value === 'unassigned' || /^[a-fA-F0-9]{24}$/.test(value)),
+  validateRequest,
+], teacherController.exportCriterionStudentPowerpoint);
+
 router.get(
   "/students/:id/subjects/:subjectId/task-focus/:taskCode/draft-report.pdf",
   [

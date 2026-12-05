@@ -83,6 +83,16 @@ test('real PowerPoint contains independent named PNG sections and native answer 
   }
 });
 
+test('own student copy uses submitted teaching and cannot expose later mission drafts or another attempt references', () => {
+  const result={id:'original-result',missionType:'ESSAY_BUILDER',meta:{studentName:'Student',missionTitle:'Saved title',taskCodes:['P1']},evidence:{finalEssayText:'Exact original answer'}};
+  const mission={latestResultPackageId:'later-result',draftJson:{criterionWording:'Private new draft wording',sentences:[{learnFirst:{bullets:['Private unpublished teaching']}}]},questionReferences:[{questionIndex:0,name:'Later attempt source',url:'https://example.org/later'}]};
+  const copy=service.resultPortfolio(result,mission);
+  assert.equal(copy.reports[0].criterionWording,'Saved title');
+  assert.deepEqual(copy.reports[0].essayReferences,[]);
+  assert.ok(!copy.reports[0].essaySupport.text.includes('Private unpublished teaching'));
+  assert.equal(copy.reports[0].essay.finalEssayText,'Exact original answer');
+});
+
 const uri = process.env.FOCUS_TEST_MONGO_URI;
 test('authenticated export isolates assigned students, subjects, schools and units without writes', { skip: !uri }, async t => {
   assert.match(uri, /^mongodb:\/\/(127\.0\.0\.1|localhost):\d+\//);
@@ -191,6 +201,46 @@ test('authenticated export isolates assigned students, subjects, schools and uni
       for(const entry of Object.values(zip.files).filter(entry=>!entry.dir)) assert.equal((await entry.async('nodebuffer')).subarray(0,5).toString(),'%PDF-');
       assert.deepEqual(await scoped(async()=>({users:await User.find().lean(),missions:await Mission.find().lean(),results:await ResultPackage.find().lean()})),before);
       if(process.env.FOCUS_ARCHIVE_SAMPLE_PATH) await require('node:fs/promises').writeFile(process.env.FOCUS_ARCHIVE_SAMPLE_PATH,bytes);
+    });
+    await t.test('editable teacher copy is scoped to exactly one unit and criterion', async () => {
+      const mission=await scoped(()=>Mission.findOne({title:'Unit 11 essay'}).lean());
+      const resource=`subjects/${mission.subjectId}/task-focus/P1/student-copy.pptx?unitId=${mission.unitId}`;
+      const response=await request(f.student._id,f.teacher,resource);
+      assert.equal(response.status,200,await response.clone().text());
+      const zip=await JSZip.loadAsync(Buffer.from(await response.arrayBuffer()));
+      const text=(await Promise.all(Object.keys(zip.files).filter(name=>/^ppt\/slides\/slide\d+\.xml$/.test(name)).map(name=>zip.file(name).async('string')))).join('');
+      assert.ok(text.includes('Student copy'));assert.ok(text.includes('Exact Unit 11 student answer.'));
+      assert.ok(!text.includes('Exact Unit 12 student answer.'));
+      assert.ok(text.includes('Saved Unit 11 feedback.'));
+      assert.equal((await request(f.other._id,f.teacher,resource)).status,403);
+    });
+    await t.test('student downloads only their own exact result with editable text and linked references', async () => {
+      async function own(resultId,user) {
+        return fetch(`http://127.0.0.1:${server.address().port}/api/student/results/${resultId}/student-copy.pptx`,{headers:user?{Authorization:`Bearer ${jwt.sign({sub:String(user._id),role:user.role},process.env.JWT_SECRET||'development-secret')}`}:{}});
+      }
+      for(const title of ['Unit 11 essay','Unit 12 theory']) {
+        const mission=await scoped(()=>Mission.findOne({title}).lean());
+        const response=await own(mission.latestResultPackageId,f.student);
+        assert.equal(response.status,200,await response.clone().text());
+        assert.equal(response.headers.get('content-type'),service.MIME);assert.match(response.headers.get('cache-control'),/no-store/);
+        const bytes=Buffer.from(await response.arrayBuffer());const zip=await JSZip.loadAsync(bytes);
+        const text=(await Promise.all(Object.keys(zip.files).filter(name=>/^ppt\/slides\/slide\d+\.xml$/.test(name)).map(name=>zip.file(name).async('string')))).join('');
+        assert.ok(text.includes('Student answer (editable)'));assert.ok(text.includes('My improved answer (editable)'));assert.ok(text.includes('Student copy'));
+        assert.ok(!text.includes('Hidden Subject'));
+        if(title.includes('essay')) {
+          assert.ok(text.includes('Exact Unit 11 student answer.'));assert.ok(text.includes('Saved Unit 11 feedback.'));
+          const rels=(await Promise.all(Object.keys(zip.files).filter(name=>/slides\/_rels\/.*rels$/.test(name)).map(name=>zip.file(name).async('string')))).join('');
+          assert.ok(rels.includes('https://example.org/unit11'));
+          if(process.env.FOCUS_STUDENT_COPY_SAMPLE_PATH) await require('node:fs/promises').writeFile(process.env.FOCUS_STUDENT_COPY_SAMPLE_PATH,bytes);
+        } else {
+          assert.ok(text.includes('Original theory answer 1'));assert.ok(text.includes('Submitted theory learning 1'));
+          assert.ok(!text.includes('My first P1 answer'));
+        }
+        for(const [user,status] of [[null,401],[f.other,403],[foreignStudent,404],[f.teacher,403]]) {
+          assert.equal((await own(mission.latestResultPackageId,user)).status,status);
+        }
+      }
+      assert.deepEqual(await scoped(async()=>({users:await User.find().lean(),missions:await Mission.find().lean(),results:await ResultPackage.find().lean()})),before);
     });
     await t.test('pending redo exports a status PDF and excludes older answers and uploads',async()=>{
       await scoped(async()=>{

@@ -9,6 +9,7 @@
  * Delegate to student.service and return the serialized dashboard, timetable,
  * start-session, and complete-session payloads.
  */
+const studentPowerpointService = require("../services/studentPowerpoint.service");
 const studentService = require("../services/student.service");
 const missionWorkDraftService = require("../services/missionWorkDraft.service");
 const essayContextService = require("../services/essayContext.service");
@@ -48,6 +49,18 @@ async function getSubjectReport(req, res, next) {
   } catch (error) {
     next(error);
   }
+}
+
+async function exportOwnStudentPowerpoint(req, res, next) {
+  try {
+    const exported = await studentPowerpointService.exportOwnStudentPowerpoint({
+      studentId: req.user.id, resultPackageId: req.params.resultPackageId,
+    });
+    res.setHeader('Content-Type', exported.mimeType);
+    res.setHeader('Content-Disposition', `attachment; filename="${exported.fileName}"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(exported.bytes);
+  } catch (error) { next(error); }
 }
 
 async function getResultReport(req, res, next) {
@@ -319,6 +332,7 @@ async function removeQuestionReference(req, res, next) {
 }
 
 module.exports = {
+  exportOwnStudentPowerpoint,
   getQuestionReference, addQuestionReference, removeQuestionReference,
   getDashboard,
   getResultReport,

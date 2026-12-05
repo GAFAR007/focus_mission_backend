@@ -60,6 +60,11 @@ router.get(
   studentController.getSubjectReport,
 );
 
+// WHY: Student copies are authorized against the logged-in result owner.
+router.get('/results/:resultPackageId/student-copy.pptx', [
+  authorizeRoles('student'), param('resultPackageId').isMongoId(), validateRequest,
+], studentController.exportOwnStudentPowerpoint);
+
 router.get(
   "/results/:resultPackageId",
   [
