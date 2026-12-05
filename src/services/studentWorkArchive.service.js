@@ -4,6 +4,8 @@
  * codes across units, changing results, or exporting another teacher's work.
  * HOW: Reuse the authorized portfolio loader and existing PDF renderers; package
  * current linked result snapshots and retained uploads in explicit stage folders.
+ * Half-term exports separately select submitted, fully marked historical results
+ * using the configured school calendar, never mission recency or marking term.
  */
 const JSZip = require('jszip');
 const PDFDocument = require('pdfkit');
@@ -11,6 +13,11 @@ const { createHash } = require('node:crypto');
 const Mission = require('../models/Mission');
 const ResultPackage = require('../models/ResultPackage');
 const QuestionEvidenceFile = require('../models/QuestionEvidenceFile');
+const User = require('../models/User');
+const Unit = require('../models/Unit');
+const Timetable = require('../models/Timetable');
+const { getReportingCalendars } = require('./school.service');
+const { missionStage } = require('./criterionReport.service');
 const { loadStudentPortfolio, sortCodes } = require('./studentPowerpoint.service');
 const { buildCriterionReportPdf } = require('./criterionReport.service');
 const { buildResultReportPdfBuffer } = require('./result.service');
@@ -186,4 +193,202 @@ async function exportStudentTeacherPdf({ teacherId, studentId }) {
     copyType: 'teacher', reports: portfolio.reports, downloadedOn,
   }), fileName: `${safePart(portfolio.student.name, 80)}-Teacher-copy-${downloadedOn}.pdf`, mimeType: 'application/pdf' };
 }
-module.exports = { exportStudentTeacherPdf, MIME, STAGES, safePart, safeFileName, londonDate, buildOverviewPdf, loadCurrentEvidence, buildStudentWorkArchive, exportStudentWorkArchive };
+async function markedArchiveContext({ teacherId, studentId }) {
+  const [teacher, student] = await Promise.all([
+    User.findOne({ _id: teacherId, role: 'teacher', assignedStudents: studentId }).select('_id').lean(),
+    User.findOne({ _id: studentId, role: 'student', isArchived: { $ne: true } }).select('name').lean(),
+  ]);
+  // WHY: A school-scoped ID alone is insufficient; retain assigned-student and
+  // timetable-subject ownership for every history export and options request.
+  if (!teacher || !student) throw failure(403, 'You can only download work for your assigned students.', 'PORTFOLIO_ACCESS_DENIED');
+  const timetable = await Timetable.find({ studentId, $or: [
+    { morningTeacherId: teacherId }, { afternoonTeacherId: teacherId },
+  ] }).select('morningSubject afternoonSubject morningTeacherId afternoonTeacherId').lean();
+  const subjects = [...new Set(timetable.flatMap(row => [
+    String(row.morningTeacherId) === String(teacherId) ? String(row.morningSubject || '') : '',
+    String(row.afternoonTeacherId) === String(teacherId) ? String(row.afternoonSubject || '') : '',
+  ]).filter(Boolean))];
+  const units = await Unit.find({ subjectId: { $in: subjects } }).sort({ unitNumber: 1, title: 1, _id: 1 }).select('subjectId title unitNumber').lean();
+  return { student, units };
+}
+async function getMarkedArchiveOptions(args) {
+  const { units } = await markedArchiveContext(args);
+  return { units: units.map(unit => ({ id: String(unit._id), title: unit.title, unitNumber: unit.unitNumber || null })),
+    calendars: await getReportingCalendars() };
+}
+function markedAtDownload(result, downloadedAt) {
+  if (!result.meta?.submitTime) return null;
+  const submitted = new Date(result.meta?.submitTime);
+  const cutoff = downloadedAt.getTime();
+  if (!Number.isFinite(submitted.getTime()) || submitted.getTime() > cutoff ||
+      (result.updatedAt && new Date(result.updatedAt).getTime() > cutoff)) return null;
+  const evidence = result.evidence || {};
+  const questions = Array.isArray(evidence.questions) ? evidence.questions : [];
+  const score = result.meta?.score || {};
+  const validScore = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100;
+  const dates = [];
+  if (result.missionType === 'THEORY') {
+    // WHY: A partial question review or a zero score is not a missing mark.
+    if (evidence.reviewStatus !== 'scored' || !questions.length ||
+        !questions.every(question => validScore(question.teacherScorePercent))) return null;
+    dates.push(...questions.map(question => question.scoredAt).filter(Boolean));
+  } else if (result.missionType === 'ESSAY_BUILDER' || evidence.manualTeacherResult === true || evidence.teacherReviewStatus) {
+    if (evidence.teacherReviewStatus !== 'scored' || !(evidence.teacherReview?.scoreTotal > 0) ||
+        !validScore(evidence.teacherReview?.scorePercent)) return null;
+    if (evidence.teacherReview.scoredAt) dates.push(evidence.teacherReview.scoredAt);
+  } else {
+    // WHY: Objective work is marked on submission. Require actual marking
+    // evidence for every question rather than inferring it from a default 0%.
+    if (!(score.total > 0) || !validScore(score.percent) || !questions.length ||
+        !questions.every(question => typeof question.correctness === 'boolean' || typeof question.isCorrect === 'boolean' ||
+          (Number.isFinite(question.pointsEarned) && Number.isFinite(question.maxPoints) &&
+            question.maxPoints > 0 && question.pointsEarned >= 0 && question.pointsEarned <= question.maxPoints))) return null;
+    dates.push(submitted);
+  }
+  const marked = dates.length ? dates.map(value => new Date(value)) : [new Date(result.updatedAt || submitted)];
+  if (marked.some(date => !Number.isFinite(date.getTime()) || date.getTime() > cutoff)) return null;
+  return new Date(Math.max(submitted.getTime(), ...marked.map(date => date.getTime())));
+}
+function markedActivity(result, mission) {
+  if (result.missionType === 'THEORY') return 'Theory';
+  if (result.missionType === 'ESSAY_BUILDER') return 'Essay';
+  // WHY: Use the submitted question snapshot for history, not a later edited
+  // mission's question count; retain other configured activity titles.
+  const stage = missionStage({ ...mission, draftFormat: 'QUESTIONS', questions: result.evidence?.questions || [] });
+  return ({ q5: 'Q5', q8: 'Q8', assessment: 'Assessment' })[stage] || safePart(result.meta?.missionTitle || 'Objective');
+}
+function buildMarkedWorkSummaryPdf({ student, unit, halfTerm, academicYear, calendarRevision, downloadedAt, entries, details = false }) {
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({ size: 'A4', margins: { top: 44, bottom: 44, left: 44, right: 44 } });
+    const chunks = [];
+    doc.on('data', chunk => chunks.push(chunk));
+    doc.on('end', () => resolve(Buffer.concat(chunks))); doc.on('error', reject);
+    doc.fillColor('#17365D').font('Helvetica-Bold').fontSize(20).text(details ? 'Focus Work Report' : 'Student Task Focus Work Report');
+    doc.moveDown(0.5).font('Helvetica').fontSize(11).fillColor('#17243A');
+    for (const line of [student.name, unitLabel(unit), `${academicYear} - ${halfTerm.name}`,
+      `Submitted: ${halfTerm.startDate} to ${halfTerm.endDate} inclusive (Europe/London)`,
+      `School calendar revision: ${calendarRevision}`, `Downloaded: ${londonDate(downloadedAt)} (Europe/London)`]) doc.text(line);
+    for (const entry of entries) {
+      if (doc.y > doc.page.height - 180) doc.addPage();
+      doc.moveDown().font('Helvetica-Bold').fontSize(14).text(`${entry.taskCode} - ${entry.activity}`);
+      doc.font('Helvetica').fontSize(10.5);
+      doc.text(`Submitted: ${new Date(entry.result.meta.submitTime).toISOString()}`);
+      doc.text(`Fully marked: ${entry.markedAt.toISOString()}`);
+      doc.text(`Result: ${entry.result._id}`);
+      // WHY: Use the finalized review for manual work, including genuine zero
+      // marks; an older metadata default must not overwrite a teacher's score.
+      const evidence = entry.result.evidence || {};
+      const percent = entry.result.missionType === 'THEORY'
+        ? evidence.questions.reduce((sum, question) => sum + question.teacherScorePercent, 0) / evidence.questions.length
+        : evidence.teacherReview?.scorePercent ?? entry.result.meta.score.percent;
+      doc.text(`Score: ${Math.round(percent * 10) / 10}%`);
+      if (details) {
+        if (entry.result.evidence?.finalEssayText) doc.moveDown(0.5).text(entry.result.evidence.finalEssayText);
+        if (entry.result.evidence?.teacherReview?.teacherFeedback) doc.text(`Teacher comment: ${entry.result.evidence.teacherReview.teacherFeedback}`);
+        for (const question of entry.result.evidence?.questions || []) {
+          doc.moveDown(0.5).font('Helvetica-Bold').text(question.questionText || 'Question');
+          doc.font('Helvetica').text(String(question.studentAnswer ?? question.selectedAnswer ?? ''));
+          if (question.teacherScorePercent != null) doc.text(`Mark: ${question.teacherScorePercent}%`);
+          if (question.teacherFeedback) doc.text(`Teacher comment: ${question.teacherFeedback}`);
+        }
+      }
+    }
+    doc.end();
+  });
+}
+async function buildMarkedStudentWorkArchive({ student, unit, halfTerm, academicYear, calendarRevision, results, missions,
+  downloadedAt = new Date(), loadAttachments = async () => [] }) {
+  const entries = [];
+  for (const result of results) {
+    const mission = missions.find(item => String(item._id) === String(result.missionId));
+    const markedAt = markedAtDownload(result, downloadedAt);
+    // WHY: Recheck result ownership at packaging, even after the scoped query.
+    if (!mission || String(mission.unitId) !== String(unit._id) ||
+        String(result.studentId) !== String(student._id) ||
+        String(result.subjectId) !== String(unit.subjectId) || !markedAt) continue;
+    const submittedOn = londonDate(new Date(result.meta.submitTime));
+    // WHY: Membership is determined only by submission, never by marking date.
+    if (submittedOn < halfTerm.startDate || submittedOn > halfTerm.endDate) continue;
+    const codes = sortCodes(result.meta?.taskCodes?.length ? result.meta.taskCodes : mission.taskCodes || []);
+    for (const taskCode of codes.filter(code => /^[PMD]\d+$/.test(code))) entries.push({ taskCode, activity: markedActivity(result, mission), result, markedAt });
+  }
+  if (!entries.length) throw failure(404, 'No submitted and marked work for this half-term.', 'MARKED_WORK_EMPTY');
+  entries.sort((a, b) => new Date(a.result.meta.submitTime) - new Date(b.result.meta.submitTime) || String(a.result._id).localeCompare(String(b.result._id)));
+  const zip = new JSZip();
+  const title = [safePart(student.name, 60), unit.unitNumber ? `Unit ${unit.unitNumber}` : 'Unit number not assigned',
+    safePart(unit.title, 80), halfTerm.name, londonDate(downloadedAt)].join(' - ');
+  const root = zip.folder(title);
+  let size = 0;
+  function add(folder, name, bytes) {
+    size += bytes.length;
+    if (size > MAX_ARCHIVE_BYTES) throw failure(413, 'This student archive is too large for one download.', 'WORK_ARCHIVE_TOO_LARGE');
+    const extension = /\.[^.]+$/.exec(name)?.[0] || '';
+    const stem = extension ? name.slice(0, -extension.length) : name;
+    let unique = name;
+    for (let n = 2; folder.file(unique); n++) unique = `${stem} (${n})${extension}`;
+    folder.file(unique, bytes, { date: downloadedAt });
+  }
+  const context = { student, unit, halfTerm, academicYear, calendarRevision, downloadedAt };
+  add(root, 'Student Task Focus Work Report.pdf', await buildMarkedWorkSummaryPdf({ ...context, entries }));
+  for (const taskCode of sortCodes(entries.map(entry => entry.taskCode))) {
+    const eligible = entries.filter(entry => entry.taskCode === taskCode);
+    // WHY: Construct folders only after eligibility, with at least one PDF in
+    // every criterion and activity. No placeholders for unsubmitted work.
+    const criterion = root.folder(`${taskCode} ${halfTerm.name}`);
+    add(criterion, 'Focus Work Report.pdf', await buildMarkedWorkSummaryPdf({ ...context, entries: eligible, details: true }));
+    for (const entry of eligible) {
+      const folder = criterion.folder(entry.activity);
+      // WHY: Older snapshots may omit evidence.format while preserving the
+      // authoritative missionType. Render their answers without changing data.
+      const resultPackage = { ...entry.result, evidence: { ...entry.result.evidence,
+        format: entry.result.evidence?.format || entry.result.missionType } };
+      add(folder, `Marked ${entry.activity} result.pdf`, await buildResultReportPdfBuffer({ resultPackage }));
+      for (const file of await loadAttachments(entry.result, MAX_ARCHIVE_BYTES - size)) add(folder, safeFileName(file.fileName), file.bytes);
+    }
+  }
+  console.info('[marked-work-archive] complete', { criteria: new Set(entries.map(entry => entry.taskCode)).size, files: entries.length, uncompressedBytes: size });
+  return { bytes: await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }), fileName: `${title}.zip`, mimeType: MIME };
+}
+async function exportMarkedStudentWorkArchive({ teacherId, studentId, unitId, academicYear, halfTerm: halfTermName, calendarRevision, downloadedAt = new Date() }) {
+  const { student, units } = await markedArchiveContext({ teacherId, studentId });
+  const unit = units.find(item => String(item._id) === String(unitId));
+  if (!unit) throw failure(403, 'Select a unit from your assigned subjects.', 'MARKED_UNIT_ACCESS_DENIED');
+  const calendar = (await getReportingCalendars()).find(item => item.academicYear === academicYear);
+  const halfTerm = calendar?.halfTerms.find(item => item.name === halfTermName);
+  if (!halfTerm) throw failure(409, 'Management must configure school half-term dates for this academic year.', 'SCHOOL_CALENDAR_NOT_CONFIGURED');
+  if (calendar.revision !== Number(calendarRevision)) throw failure(409, 'School dates changed. Reopen Download Task Focus Report and try again.', 'SCHOOL_CALENDAR_CHANGED');
+  const missions = await Mission.find({ studentId, subjectId: unit.subjectId, unitId: unit._id,
+    $or: [{ status: 'published' }, { status: { $exists: false } }, { status: 'draft', createdBy: teacherId }],
+  }).select('_id unitId taskCodes draftFormat title').lean();
+  // WHY: Retain every submitted attempt, including older/archived missions;
+  // latestResultPackageId would lose earlier half-term evidence after a redo.
+  const results = await ResultPackage.find({ studentId, subjectId: unit.subjectId,
+    missionId: { $in: missions.map(mission => mission._id) },
+    // WHY: This broad UTC window bounds the query; London calendar-day checks
+    // below decide exact membership, including daylight-saving boundaries.
+    'meta.submitTime': { $gte: new Date(Date.parse(halfTerm.startDate) - 86400000),
+      $lt: new Date(Math.min(Date.parse(halfTerm.endDate) + 172800000, downloadedAt.getTime() + 1)) },
+  }).sort({ 'meta.submitTime': 1, _id: 1 }).lean();
+  async function loadAttachments(result, remainingBytes) {
+    const files = await QuestionEvidenceFile.find({ studentId, subjectId: unit.subjectId,
+      missionId: result.missionId, resultPackageId: result._id, status: 'submitted' }).sort({ questionIndex: 1, _id: 1 }).lean();
+    const attachments = [];
+    let size = 0;
+    for (const file of files) {
+      const { stream } = await openEvidenceDownload({ actorId: teacherId, actorRole: 'teacher', evidenceId: String(file._id) });
+      const chunks = [];
+      for await (const chunk of stream) {
+        size += chunk.length;
+        if (size > remainingBytes) throw failure(413, 'This student archive is too large for one download.', 'WORK_ARCHIVE_TOO_LARGE');
+        chunks.push(chunk);
+      }
+      const bytes = Buffer.concat(chunks);
+      if (bytes.length !== file.fileSize || createHash('sha256').update(bytes).digest('hex') !== file.fileHash) throw failure(409, 'An original evidence file could not be verified. Please retry.', 'WORK_ARCHIVE_EVIDENCE_UNAVAILABLE');
+      attachments.push({ fileName: `Question ${file.questionIndex + 1} - ${file.originalFileName}`, bytes });
+    }
+    return attachments;
+  }
+  return buildMarkedStudentWorkArchive({ student, unit, halfTerm, academicYear, calendarRevision: calendar.revision, results, missions, downloadedAt, loadAttachments });
+}
+module.exports = { exportStudentTeacherPdf, MIME, STAGES, safePart, safeFileName, londonDate, buildOverviewPdf, loadCurrentEvidence, buildStudentWorkArchive, exportStudentWorkArchive,
+  markedAtDownload, markedActivity, getMarkedArchiveOptions, buildMarkedWorkSummaryPdf, buildMarkedStudentWorkArchive, exportMarkedStudentWorkArchive };

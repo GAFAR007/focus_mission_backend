@@ -2,7 +2,7 @@
  * WHAT:
  * result.service owns mission/paper result package creation, retrieval, theory
  * score finalization, screenshot storage, send actions, and email retry
- * processing.
+ * processing and marked-review PDF evidence.
  * WHY:
  * Mission evidence and teacher-uploaded paper assessments must remain
  * auditable and reliably deliverable even when an email channel fails
@@ -2678,6 +2678,14 @@ function buildResultReportPdfBuffer({
             "",
         ).trim(),
       );
+      // WHY: A marked Essay/manual result must carry the teacher's actual
+      // review in its portable evidence PDF, not just the original auto score.
+      if (evidence.teacherReviewStatus === "scored" && evidence.teacherReview) {
+        const review = evidence.teacherReview;
+        keyValue("Teacher Mark", `${review.scoreCorrect ?? "-"}/${review.scoreTotal} (${review.scorePercent}%)`);
+        keyValue("Teacher Feedback", String(review.teacherFeedback || "").trim() || "-");
+        keyValue("Marked At", String(review.scoredAt || "").trim());
+      }
       if (screenshotUrl) {
         keyValue(
           "Evidence URL",

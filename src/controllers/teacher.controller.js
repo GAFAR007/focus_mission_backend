@@ -210,6 +210,28 @@ async function exportStudentWorkArchive(req, res, next) {
   } catch (error) { next(error); }
 }
 
+async function getMarkedWorkArchiveOptions(req, res, next) {
+  try { res.json(await studentWorkArchiveService.getMarkedArchiveOptions({ teacherId: req.user.id, studentId: req.params.id })); }
+  catch (error) { next(error); }
+}
+async function exportMarkedStudentWorkArchive(req, res, next) {
+  try {
+    const exported = await studentWorkArchiveService.exportMarkedStudentWorkArchive({
+      teacherId: req.user.id, studentId: req.params.id,
+      unitId: req.query.unitId, academicYear: req.query.academicYear,
+      halfTerm: req.query.halfTerm, calendarRevision: req.query.calendarRevision,
+    });
+    res.setHeader('Content-Type', exported.mimeType);
+    res.setHeader('Content-Length', String(exported.bytes.length));
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(exported.fileName)}`);
+    // WHY: Flutter web must use the server's exact dated ZIP filename across
+    // the API origin, rather than guessing the date on the teacher's device.
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Disposition');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(exported.bytes);
+  } catch (error) { next(error); }
+}
+
 async function exportStudentTeacherPdf(req, res, next) {
   try {
     const exported = await studentWorkArchiveService.exportStudentTeacherPdf({
@@ -1099,6 +1121,8 @@ async function removeQuestionReference(req, res, next) {
 }
 
 module.exports = {
+  getMarkedWorkArchiveOptions,
+  exportMarkedStudentWorkArchive,
   exportStudentTeacherPdf,
   exportCriterionStudentPowerpoint,
   getQuestionReference, addQuestionReference, removeQuestionReference,

@@ -8,10 +8,22 @@
  * allowing controlled student lifecycle and timetable setup.
  * HOW:
  * Validate params in routes, call the management/result services, and return a
- * stable JSON response payload.
+ * stable JSON response payload, including management-owned school calendars.
  */
 const managementService = require("../services/management.service");
 const resultService = require("../services/result.service");
+const schoolService = require("../services/school.service");
+
+async function getSchoolReportingCalendars(req, res, next) {
+  try { res.json({ calendars: await schoolService.getReportingCalendars() }); }
+  catch (error) { next(error); }
+}
+async function saveSchoolReportingCalendar(req, res, next) {
+  try { res.json({ calendars: await schoolService.saveReportingCalendar({
+    managementId: req.user.id, academicYear: req.params.academicYear,
+    halfTerms: req.body.halfTerms, expectedRevision: req.body.expectedRevision,
+  }) }); } catch (error) { next(error); }
+}
 
 async function getStudentResults(
   req,
@@ -340,6 +352,8 @@ async function saveStudentTimetableEntry(
 }
 
 module.exports = {
+  getSchoolReportingCalendars,
+  saveSchoolReportingCalendar,
   archiveStudent,
   createUser,
   getStudentDayPlan,

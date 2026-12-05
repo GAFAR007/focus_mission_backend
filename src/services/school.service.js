@@ -2,13 +2,14 @@
  * WHAT: Migrates the existing school and resolves trusted authentication scope.
  * WHY: Existing IDs/balances must survive while every new account has a tenant.
  * HOW: Run an idempotent startup migration before listening; resolve school from
- * persisted identity, never a client-provided school or role. Owns migration access.
+ * persisted identity, never a client-provided school or role. Owns migration
+ * access and management-approved, versioned half-term reporting calendars.
  */
 const mongoose = require('mongoose');
 const fs = require('node:fs');
 const path = require('node:path');
 const School = require('../models/School');
-const { runInSchool, scopeError } = require('../utils/schoolScope');
+const { runInSchool, scopeError, schoolId } = require('../utils/schoolScope');
 const DEFAULT_KEY = 'legacy-current-school-v1';
 async function currentSchool() {
   const school = await School.findOne({ migrationKey: DEFAULT_KEY, active: true }).lean();
@@ -88,4 +89,52 @@ async function forEachActiveSchool(fn) {
   const schools = await School.find({ active: true }).lean();
   for (const school of schools) await runInSchool(school._id, fn);
 }
-module.exports = { migrateCurrentSchool, currentSchool, resolveIdentitySchool, forEachActiveSchool };
+const HALF_TERMS = Object.freeze(['Autumn 1', 'Autumn 2', 'Spring 1', 'Spring 2', 'Summer 1', 'Summer 2']);
+const calendarError = (statusCode, message, code = 'SCHOOL_CALENDAR_INVALID') => Object.assign(new Error(message), { statusCode, code });
+function validateReportingCalendar(academicYear, halfTerms) {
+  const match = /^(20\d{2})-(20\d{2})$/.exec(String(academicYear || ''));
+  if (!match || Number(match[2]) !== Number(match[1]) + 1) throw calendarError(400, 'Use an academic year such as 2026-2027.');
+  if (!Array.isArray(halfTerms) || halfTerms.length !== HALF_TERMS.length) throw calendarError(400, 'Set all six school half-terms.');
+  let previousEnd = '';
+  return HALF_TERMS.map(name => {
+    const entries = halfTerms.filter(item => item?.name === name);
+    if (entries.length !== 1) throw calendarError(400, 'Each school half-term must appear once.');
+    const { startDate, endDate } = entries[0];
+    const validDate = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+      Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+    // WHY: Dates are inclusive UK calendar dates, with gaps for school holidays.
+    // Ordered non-overlapping periods prevent one result entering two exports.
+    if (!validDate(startDate) || !validDate(endDate) || startDate > endDate || startDate <= previousEnd ||
+        startDate < `${match[1]}-08-01` || endDate > `${match[2]}-08-31`) {
+      throw calendarError(400, 'Use valid, ordered, non-overlapping dates within the selected academic year.');
+    }
+    previousEnd = endDate;
+    return { name, startDate, endDate };
+  });
+}
+async function getReportingCalendars() {
+  const school = await School.findOne({ _id: schoolId(), active: true }).select('reportingCalendars').lean();
+  if (!school) throw scopeError('This account has no active school.');
+  return Object.entries(school.reportingCalendars || {}).sort(([a], [b]) => b.localeCompare(a))
+    .map(([academicYear, value]) => ({ academicYear, revision: value.revision,
+      halfTerms: value.halfTerms, updatedAt: value.updatedAt }));
+}
+async function saveReportingCalendar({ managementId, academicYear, halfTerms, expectedRevision }) {
+  // WHY: The original persisted management identity, not an assumed role or
+  // client school ID, owns calendar configuration.
+  const manager = await mongoose.model('User').findOne({ _id: managementId, role: 'management' }).select('_id').lean();
+  if (!manager) throw scopeError('Only school management can change half-term dates.');
+  const normalized = validateReportingCalendar(academicYear, halfTerms);
+  if (!Number.isInteger(expectedRevision) || expectedRevision < 0) throw calendarError(400, 'Reload the school calendar before saving.');
+  const field = `reportingCalendars.${academicYear}`;
+  const changed = await School.updateOne({ _id: schoolId(), active: true,
+    [`${field}.revision`]: expectedRevision === 0 ? { $exists: false } : expectedRevision,
+  }, { $set: { [field]: { halfTerms: normalized, revision: expectedRevision + 1,
+    updatedAt: new Date(), updatedBy: manager._id } } }, { runValidators: true });
+  // WHY: Do not silently overwrite another management user's date changes.
+  if (!changed.modifiedCount) throw calendarError(409, 'School dates changed. Reload the calendar and try again.', 'SCHOOL_CALENDAR_CHANGED');
+  console.info('[school-calendar] saved', { academicYear, revision: expectedRevision + 1 });
+  return getReportingCalendars();
+}
+module.exports = { HALF_TERMS, validateReportingCalendar, getReportingCalendars, saveReportingCalendar,
+  migrateCurrentSchool, currentSchool, resolveIdentitySchool, forEachActiveSchool };

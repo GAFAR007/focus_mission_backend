@@ -7,7 +7,7 @@
  * editing without inheriting teacher publishing or send-result permissions.
  * HOW:
  * Protect all routes, require the original management role, validate ids, then
- * delegate to management.controller.
+ * delegate to management.controller, including school half-term settings.
  */
 const express = require("express");
 const {
@@ -31,6 +31,15 @@ router.use(
   protect,
   authorizeSourceRoles("management"),
 );
+
+// WHY: Only the original management role may configure school reporting dates.
+router.get('/school-reporting-calendars', managementController.getSchoolReportingCalendars);
+router.put('/school-reporting-calendars/:academicYear', [
+  param('academicYear').matches(/^20\d{2}-20\d{2}$/),
+  body('halfTerms').isArray({ min: 6, max: 6 }),
+  body('expectedRevision').isInt({ min: 0 }),
+  validateRequest,
+], managementController.saveSchoolReportingCalendar);
 
 router.post(
   "/users",
