@@ -1,6 +1,6 @@
 {
   "name": "focus_mission_backend",
-  "version": "2.19.1",
+  "version": "2.19.2",
   "description": "Focus Mission backend API",
   "main": "server.js",
   "scripts": {
