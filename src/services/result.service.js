@@ -2253,10 +2253,22 @@ function buildResultAttachmentName(
 
 function buildResultReportPdfBuffer({
   resultPackage,
+  markedAt = null,
   screenshotUrl = "",
 }) {
   return new Promise(
     (resolve, reject) => {
+      // WHY: Keep submitted and marked days distinct and readable in UK time,
+      // irrespective of the server timezone. Archive supplies final marking day.
+      const ukDate = value => {
+        if (!value) return '';
+        const date = new Date(value);
+        // WHY: Legacy metadata may contain a free-text assigned date. Preserve
+        // that text rather than failing the entire evidence download.
+        return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Europe/London', day: '2-digit', month: '2-digit', year: 'numeric',
+        }).format(date) : String(value);
+      };
       const doc = new PDFDocument({
         size: "A4",
         margins: {
@@ -2583,7 +2595,7 @@ function buildResultReportPdfBuffer({
         .fontSize(10)
         .fillColor("#dbeafe")
         .text(
-          `Generated: ${new Date().toISOString()}`,
+          `Generated: ${ukDate(new Date())} (Europe/London)`,
           doc.page.margins.left + 14,
           70,
           { width: contentWidth - 28 },
@@ -2635,26 +2647,17 @@ function buildResultReportPdfBuffer({
       );
       keyValue(
         "Assigned Date",
-        String(
-          meta.assignedDate || "",
-        ).trim(),
+        ukDate(meta.assignedDate),
       );
       keyValue(
         "Start Time",
-        meta.startTime ?
-          new Date(
-            meta.startTime,
-          ).toISOString()
-        : "",
+        meta.startTime ? new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Europe/London', day: '2-digit', month: '2-digit', year: 'numeric',
+          hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+        }).format(new Date(meta.startTime)) + ' (Europe/London)' : "",
       );
-      keyValue(
-        "Submit Time",
-        meta.submitTime ?
-          new Date(
-            meta.submitTime,
-          ).toISOString()
-        : "",
-      );
+      keyValue("Submitted on (UK)", ukDate(meta.submitTime));
+      if (markedAt) keyValue("Marked on (UK)", ukDate(markedAt));
       keyValue(
         "Duration (seconds)",
         Number(
@@ -2684,7 +2687,7 @@ function buildResultReportPdfBuffer({
         const review = evidence.teacherReview;
         keyValue("Teacher Mark", `${review.scoreCorrect ?? "-"}/${review.scoreTotal} (${review.scorePercent}%)`);
         keyValue("Teacher Feedback", String(review.teacherFeedback || "").trim() || "-");
-        keyValue("Marked At", String(review.scoredAt || "").trim());
+        if (!markedAt) keyValue("Marked on (UK)", ukDate(review.scoredAt));
       }
       if (screenshotUrl) {
         keyValue(

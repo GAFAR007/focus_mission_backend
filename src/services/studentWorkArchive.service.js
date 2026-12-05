@@ -5,7 +5,7 @@
  * HOW: Reuse the authorized portfolio loader and existing PDF renderers; package
  * current linked result snapshots and retained uploads in explicit stage folders.
  * Half-term exports separately select submitted, fully marked historical results
- * using the configured school calendar, never mission recency or marking term.
+ * using the final marking date and configured school calendar, never mission recency.
  */
 const JSZip = require('jszip');
 const PDFDocument = require('pdfkit');
@@ -49,6 +49,13 @@ function londonDate(date) {
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
   const value = type => parts.find(part => part.type === type).value;
   return `${value('year')}-${value('month')}-${value('day')}`;
+}
+function ukDate(value) {
+  // WHY: Human-readable dates use the UK day and display order; ISO stays in
+  // persisted calendar keys and portable filenames only.
+  const [year, month, day] = /^\d{4}-\d{2}-\d{2}$/.test(String(value))
+    ? value.split('-') : londonDate(new Date(value)).split('-');
+  return `${day}/${month}/${year}`;
 }
 function unitLabel(unit) {
   return unit?.unitNumber ? `Unit ${unit.unitNumber} - ${unit.title}` : unit?.title || 'Unit not assigned';
@@ -266,14 +273,14 @@ function buildMarkedWorkSummaryPdf({ student, unit, halfTerm, academicYear, cale
     doc.fillColor('#17365D').font('Helvetica-Bold').fontSize(20).text(details ? 'Focus Work Report' : 'Student Task Focus Work Report');
     doc.moveDown(0.5).font('Helvetica').fontSize(11).fillColor('#17243A');
     for (const line of [student.name, unitLabel(unit), `${academicYear} - ${halfTerm.name}`,
-      `Submitted: ${halfTerm.startDate} to ${halfTerm.endDate} inclusive (Europe/London)`,
-      `School calendar revision: ${calendarRevision}`, `Downloaded: ${londonDate(downloadedAt)} (Europe/London)`]) doc.text(line);
+      `Marked period: ${ukDate(halfTerm.startDate)} to ${ukDate(halfTerm.endDate)} inclusive (Europe/London)`,
+      `School calendar revision: ${calendarRevision}`, `Downloaded: ${ukDate(downloadedAt)} (Europe/London)`]) doc.text(line);
     for (const entry of entries) {
       if (doc.y > doc.page.height - 180) doc.addPage();
       doc.moveDown().font('Helvetica-Bold').fontSize(14).text(`${entry.taskCode} - ${entry.activity}`);
       doc.font('Helvetica').fontSize(10.5);
-      doc.text(`Submitted: ${new Date(entry.result.meta.submitTime).toISOString()}`);
-      doc.text(`Fully marked: ${entry.markedAt.toISOString()}`);
+      doc.text(`Submitted on: ${ukDate(entry.result.meta.submitTime)} (Europe/London)`);
+      doc.text(`Marked on: ${ukDate(entry.markedAt)} (Europe/London)`);
       doc.text(`Result: ${entry.result._id}`);
       // WHY: Use the finalized review for manual work, including genuine zero
       // marks; an older metadata default must not overwrite a teacher's score.
@@ -306,14 +313,15 @@ async function buildMarkedStudentWorkArchive({ student, unit, halfTerm, academic
     if (!mission || String(mission.unitId) !== String(unit._id) ||
         String(result.studentId) !== String(student._id) ||
         String(result.subjectId) !== String(unit.subjectId) || !markedAt) continue;
-    const submittedOn = londonDate(new Date(result.meta.submitTime));
-    // WHY: Membership is determined only by submission, never by marking date.
-    if (submittedOn < halfTerm.startDate || submittedOn > halfTerm.endDate) continue;
+    const markedOn = londonDate(markedAt);
+    // WHY: The owner now reports course activity by final marking day. Late
+    // reviews belong to the marking half-term; preserve submission separately.
+    if (markedOn < halfTerm.startDate || markedOn > halfTerm.endDate) continue;
     const codes = sortCodes(result.meta?.taskCodes?.length ? result.meta.taskCodes : mission.taskCodes || []);
     for (const taskCode of codes.filter(code => /^[PMD]\d+$/.test(code))) entries.push({ taskCode, activity: markedActivity(result, mission), result, markedAt });
   }
   if (!entries.length) throw failure(404, 'No submitted and marked work for this half-term.', 'MARKED_WORK_EMPTY');
-  entries.sort((a, b) => new Date(a.result.meta.submitTime) - new Date(b.result.meta.submitTime) || String(a.result._id).localeCompare(String(b.result._id)));
+  entries.sort((a, b) => a.markedAt - b.markedAt || String(a.result._id).localeCompare(String(b.result._id)));
   const zip = new JSZip();
   const title = [safePart(student.name, 60), unit.unitNumber ? `Unit ${unit.unitNumber}` : 'Unit number not assigned',
     safePart(unit.title, 80), halfTerm.name, londonDate(downloadedAt)].join(' - ');
@@ -342,7 +350,7 @@ async function buildMarkedStudentWorkArchive({ student, unit, halfTerm, academic
       // authoritative missionType. Render their answers without changing data.
       const resultPackage = { ...entry.result, evidence: { ...entry.result.evidence,
         format: entry.result.evidence?.format || entry.result.missionType } };
-      add(folder, `Marked ${entry.activity} result.pdf`, await buildResultReportPdfBuffer({ resultPackage }));
+      add(folder, `Marked ${entry.activity} result.pdf`, await buildResultReportPdfBuffer({ resultPackage, markedAt: entry.markedAt }));
       for (const file of await loadAttachments(entry.result, MAX_ARCHIVE_BYTES - size)) add(folder, safeFileName(file.fileName), file.bytes);
     }
   }
@@ -364,10 +372,10 @@ async function exportMarkedStudentWorkArchive({ teacherId, studentId, unitId, ac
   // latestResultPackageId would lose earlier half-term evidence after a redo.
   const results = await ResultPackage.find({ studentId, subjectId: unit.subjectId,
     missionId: { $in: missions.map(mission => mission._id) },
-    // WHY: This broad UTC window bounds the query; London calendar-day checks
-    // below decide exact membership, including daylight-saving boundaries.
-    'meta.submitTime': { $gte: new Date(Date.parse(halfTerm.startDate) - 86400000),
-      $lt: new Date(Math.min(Date.parse(halfTerm.endDate) + 172800000, downloadedAt.getTime() + 1)) },
+    // WHY: Earlier submissions can be marked in this half-term. Keep them in
+    // the candidate history; the finalized marking timestamp determines exact
+    // London-day membership below, including daylight-saving boundaries.
+    'meta.submitTime': { $lte: downloadedAt },
   }).sort({ 'meta.submitTime': 1, _id: 1 }).lean();
   async function loadAttachments(result, remainingBytes) {
     const files = await QuestionEvidenceFile.find({ studentId, subjectId: unit.subjectId,

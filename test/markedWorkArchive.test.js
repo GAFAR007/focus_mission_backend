@@ -1,6 +1,6 @@
 /**
- * WHAT: Verifies school calendars and marked evidence ZIPs by submission half-term.
- * WHY: Late marking must stay in the original term; partial work, empty folders
+ * WHAT: Verifies school calendars and marked evidence ZIPs by marking half-term.
+ * WHY: Late marking must move to the marking term; partial work, empty folders
  * and other students, units or schools must never enter an evidence download.
  * HOW: Inspect real PDF/ZIP bytes and authenticated disposable Mongo fixtures.
  */
@@ -75,6 +75,23 @@ test('later P/M/D codes and additional configured activities create only populat
   const otherZip=await JSZip.loadAsync((await archive.buildMarkedStudentWorkArchive({...options,results:[other]})).bytes);
   assert.ok(Object.keys(otherZip.files).some(n=>n.endsWith('/Configured activity/Marked Configured activity result.pdf')));
   await assert.rejects(archive.buildMarkedStudentWorkArchive({...options,results:[{...r,studentId:'foreign'}]}),{code:'MARKED_WORK_EMPTY'});
+});
+test('final theory question marking day controls UK half-term even for earlier submissions',async()=>{
+  const student={_id:'s',name:'Synthetic'},unit={_id:'u',subjectId:'b',unitNumber:11,title:'Online'};
+  const r=result('THEORY','2026-08-01T10:00:00Z',{questions:[
+    {teacherScorePercent:80,scoredAt:'2026-08-31T22:30:00Z'},
+    {teacherScorePercent:70,scoredAt:'2026-08-31T23:30:00Z'},
+  ]});Object.assign(r,{studentId:'s',subjectId:'b',missionId:'m'});
+  assert.equal(archive.markedAtDownload(r,downloadedAt).toISOString(),'2026-08-31T23:30:00.000Z');
+  const options={student,unit,halfTerm:periods[0],academicYear:'2026-2027',calendarRevision:1,
+    results:[r],missions:[{_id:'m',unitId:'u',taskCodes:['P1']}],downloadedAt};
+  const zip=await JSZip.loadAsync((await archive.buildMarkedStudentWorkArchive(options)).bytes);
+  assertNonempty(zip);
+  const text=await pdfText(await zip.file(Object.keys(zip.files).find(n=>n.endsWith('/Student Task Focus Work Report.pdf'))).async('nodebuffer'));
+  assert.ok(text.includes('Submitted on: 01/08/2026'));
+  assert.ok(text.includes('Marked on: 01/09/2026'));
+  r.evidence.questions[1].scoredAt='2026-08-31T22:45:00Z';
+  await assert.rejects(archive.buildMarkedStudentWorkArchive(options),{code:'MARKED_WORK_EMPTY'});
 });
 const uri=process.env.FOCUS_TEST_MONGO_URI;
 test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs without writes',{skip:!uri},async t=>{
@@ -155,27 +172,39 @@ test('same student and unit export separate marked Autumn 1 and Autumn 2 ZIPs wi
     const snapshot=async()=>JSON.stringify(await Promise.all(Object.values(mongoose.models).map(model=>model.collection.find({}).sort({_id:1}).toArray())));
     const before=await snapshot();
     assert.equal((await request(f.teacher,calendarPath)).status,200);
-    for(const [index,activities,ids] of [[0,['Q5','Theory'],[f.q5.r._id,f.theory.r._id]],[1,['Q8','Essay'],[f.q8.r._id,f.essay.r._id]]]) {
-      await t.test(`${periods[index].name} ZIP has exactly its submitted and marked activities`,async()=>{
+    for(const [index,activities,ids] of [[0,['Q5'],[f.q5.r._id]],[1,['Q8','Theory','Essay'],[f.q8.r._id,f.theory.r._id,f.essay.r._id]]]) {
+      await t.test(`${periods[index].name} ZIP has exactly its activities marked in that half-term`,async()=>{
         const output=await scoped(()=>archive.exportMarkedStudentWorkArchive({teacherId:f.teacher._id,studentId:f.student._id,unitId:f.unit._id,academicYear:'2026-2027',halfTerm:periods[index].name,calendarRevision:1,downloadedAt}));
         const root=`Grace Wesson - Unit 11 - Business Online - ${periods[index].name} - 2026-12-05`;
         assert.equal(output.fileName,root+'.zip');const zip=await JSZip.loadAsync(output.bytes);assertNonempty(zip);
         const files=Object.keys(zip.files).filter(name=>!zip.files[name].dir);
         assert.deepEqual(files,[`${root}/Student Task Focus Work Report.pdf`,`${root}/P1 ${periods[index].name}/Focus Work Report.pdf`,...activities.map(a=>`${root}/P1 ${periods[index].name}/${a}/Marked ${a} result.pdf`)]);
         for(const file of files) assert.ok((await zip.file(file).async('nodebuffer')).length>500);
-        const activityText=await pdfText(await zip.file(files[3]).async('nodebuffer'));
-        assert.ok(activityText.includes(index===0?'An online shop reaches customers.':'AUTUMN TWO ESSAY'));
-        assert.ok(activityText.includes(index===0?'Add an example.':'Good explanation.'));
+        const activityText=await pdfText(await zip.file(files.at(-1)).async('nodebuffer'));
+        assert.ok(activityText.includes(index===0?'Submitted answer':'AUTUMN TWO ESSAY'));
+        assert.ok(activityText.includes('Submitted on (UK)'));
+        assert.ok(activityText.includes('Marked on (UK)'));
+        if(index===1) {
+          const theoryText=await pdfText(await zip.file(files.find(p=>p.endsWith('/Marked Theory result.pdf'))).async('nodebuffer'));
+          assert.ok(theoryText.includes('20/10/2026'));
+          assert.ok(theoryText.includes('10/11/2026'));
+          assert.ok(theoryText.includes('Add an example.'));
+        }
         const summary=await pdfText(await zip.file(files[0]).async('nodebuffer'));
         for(const id of ids) assert.ok(summary.includes(String(id)));
         for(const r of f.results.filter(r=>!ids.some(id=>String(id)===String(r._id)))) assert.ok(!summary.includes(String(r._id)));
         const detail=await pdfText(await zip.file(files[1]).async('nodebuffer'));
         assert.equal(detail.includes('AUTUMN TWO ESSAY'),index===1);
-        if(index===0) assert.ok(detail.includes('2026-11-10'),'Later marking stays in Autumn 1');
+        assert.ok(summary.includes('Downloaded: 05/12/2026'));
+        assert.ok(summary.includes('Marked period:'));
+        if(index===1) {
+          assert.ok(detail.includes('Submitted on: 20/10/2026'));
+          assert.ok(detail.includes('Marked on: 10/11/2026'),'Later marking belongs to Autumn 2');
+        } else assert.ok(!detail.includes('10/11/2026'));
         if(process.env.FOCUS_HALF_TERM_VERIFY_DIR) {await fs.mkdir(process.env.FOCUS_HALF_TERM_VERIFY_DIR,{recursive:true});await fs.writeFile(`${process.env.FOCUS_HALF_TERM_VERIFY_DIR}/${output.fileName}`,output.bytes);for(const file of files) await fs.writeFile(`${process.env.FOCUS_HALF_TERM_VERIFY_DIR}/${periods[index].name}-${file.split('/').pop()}`,await zip.file(file).async('nodebuffer'));}
       });
     }
-    await t.test('submission day uses London boundaries and duplicate attempts keep unique files',async()=>{
+    await t.test('marking day uses London boundaries and duplicate attempts keep unique files',async()=>{
       const first=f.q5.r;const boundary={...first,_id:new mongoose.Types.ObjectId(),meta:{...first.meta,submitTime:new Date('2026-08-31T23:30:00Z')}};
       const last={...first,_id:new mongoose.Types.ObjectId(),meta:{...first.meta,submitTime:new Date('2026-10-23T22:59:00Z')}};
       const outside={...first,_id:new mongoose.Types.ObjectId(),meta:{...first.meta,submitTime:new Date('2026-10-23T23:01:00Z')}};
