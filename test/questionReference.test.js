@@ -50,7 +50,7 @@ test('PowerPoint reference images have individual external clickable links', asy
 test('many references continue within their question slides without clipping answers or teaching', () => {
   const refs=Array.from({length:7},(_,i)=>({name:`Source ${i}`,url:`https://example.org/${i}`,addedByRole:'student'}));
   const answer='My original answer. '.repeat(30);
-  const teaching='Saved teaching. '.repeat(40);
+  const teaching='Saved teaching. '.repeat(40).trim();
   const slides=ppt.portfolioSlides({student:{name:'Student'},reports:[{taskCode:'P2',subject:{name:'Business'},unit:{title:'Unit 11'},criterionWording:'Describe the business',essay:{finalEssayText:answer},essaySupport:ppt.feedbackSection('',teaching),essayReferences:refs,theoryQuestions:[]}]}).slice(2);
   assert.equal(slides.map(s=>s.answer.text).join(''),answer);
   assert.equal(slides.map(s=>s.sections.find(x=>x.name==='Learn First instructions').text).join(''),teaching);
