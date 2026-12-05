@@ -59,8 +59,8 @@ test('numbered reports preserve evidence, permissions and unit ownership', { ski
     server = app.listen(0, '127.0.0.1');
     await new Promise(resolve => server.once('listening', resolve));
     const base = `http://127.0.0.1:${server.address().port}/api/teacher/students/${f.student._id}/subjects/${f.subject._id}`;
-    async function req(path, { method = 'GET', body, user = f.teacher, binary = false } = {}) {
-      const response = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', ...(user ? { Authorization: `Bearer ${jwt.sign({ sub: String(user._id), role: user.role }, process.env.JWT_SECRET || 'development-secret')}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+    async function req(path, { method = 'GET', body, user = f.teacher, binary = false, studentId = f.student._id } = {}) {
+      const response = await fetch(base.replace(String(f.student._id), String(studentId)) + path, { method, headers: { 'Content-Type': 'application/json', ...(user ? { Authorization: `Bearer ${jwt.sign({ sub: String(user._id), role: user.role }, process.env.JWT_SECRET || 'development-secret')}` } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
       return { status: response.status, body: binary ? Buffer.from(await response.arrayBuffer()) : await response.json() };
     }
     let unit11;
@@ -119,7 +119,64 @@ test('numbered reports preserve evidence, permissions and unit ownership', { ski
       assert.equal(report.body.report.criterionWording, 'Official Unit 12 P2 description');
       assert.equal(report.body.report.essay.finalEssayText, '');
       const nav = await req('/report-navigation');
-      assert.deepEqual(nav.body.units.find(u => u.id === unit12).criteria.map(c => c.code), ['P2']);
+      assert.deepEqual(nav.body.units.find(u => u.id === unit12).criteria.map(c => c.code), ['P1','P2','M2','D1']);
+    });
+    await t.test('all configured objectives and saved wording remain available without learner evidence', async () => {
+      const codes = ['P1','P2','P3','P4','P5','P6','P7','M1','M2','M3','D1','D2'];
+      const { learner, source } = await scoped(async () => {
+        await Unit.updateOne({ _id: unit11 }, { reportTaskCodes: codes });
+        const learner = await User.create({ name: 'No work learner', email: 'no-work@fixture.invalid', role: 'student', passwordHash: 'synthetic' });
+        const source = await User.create({ name: 'Private source learner', email: 'source@fixture.invalid', role: 'student', passwordHash: 'synthetic' });
+        await Timetable.create({ studentId: learner._id, day: 'Monday', morningSubject: f.subject._id, afternoonSubject: f.subject._id, morningTeacherId: f.teacher._id, afternoonTeacherId: f.teacher._id });
+        for (const code of ['P1','P2','P3','P4','P5']) {
+          await Draft.create({ studentId: source._id, subjectId: f.subject._id, taskCode: code,
+            legacyUnitId: unit11, criterionWording: `${code} saved teacher objective`,
+            essayTeacherComment: 'PRIVATE SOURCE COMMENT', updatedBy: f.teacher._id });
+        }
+        await Draft.create({ studentId: learner._id, subjectId: f.subject._id, taskCode: 'P3',
+          legacyUnitId: unit11, criterionWording: 'Selected learner P3 override', updatedBy: f.teacher._id });
+        await Draft.create({ studentId: f.stranger._id, subjectId: f.subject._id, taskCode: 'P2',
+          legacyUnitId: unit11, criterionWording: 'OTHER TEACHER PRIVATE WORDING', updatedBy: f.stranger._id });
+        await Draft.updateOne({ studentId: source._id, taskCode: 'P2' }, { $set: { [`unitDrafts.${unit12}`]: {
+          criterionWording: 'OTHER UNIT WORDING', updatedBy: f.teacher._id, updatedAt: new Date(),
+        } } });
+        return { learner, source };
+      });
+      const before = await scoped(() => Draft.find({}).sort({ _id: 1 }).lean());
+      const nav = await req('/report-navigation', { studentId: learner._id });
+      assert.equal(nav.status, 200, JSON.stringify(nav.body));
+      const unit = nav.body.units.find(u => u.id === unit11);
+      assert.equal(unit.workCount, 0);
+      assert.deepEqual(unit.criteria.map(c => c.code), codes);
+      for (const code of ['P1','P2','P3','P4','P5']) {
+        assert.ok(unit.criteria.find(c => c.code === code).wordingOptions.includes(`${code} saved teacher objective`));
+      }
+      const p2 = unit.criteria.find(c => c.code === 'P2');
+      assert.ok(p2.wordingOptions.includes('Original P2 LO'));
+      assert.equal(p2.wordingOptions.length, new Set(p2.wordingOptions).size);
+      assert.equal(unit.criteria.find(c => c.code === 'D2').description, '');
+      assert.deepEqual(unit.criteria.find(c => c.code === 'D2').wordingOptions, []);
+      const serialized = JSON.stringify(nav.body);
+      for (const privateValue of ['PRIVATE SOURCE COMMENT', 'OTHER TEACHER PRIVATE WORDING', 'Private source learner', String(source._id)]) {
+        assert.ok(!serialized.includes(privateValue), privateValue);
+      }
+      assert.ok(!JSON.stringify(unit).includes('OTHER UNIT WORDING'));
+      const emptyReport = await req(`/task-focus/P2/draft-report?unitId=${unit11}`, { studentId: learner._id });
+      assert.equal(emptyReport.status, 200, JSON.stringify(emptyReport.body));
+      assert.equal(emptyReport.body.report.criterionWording, p2.description);
+      assert.equal(emptyReport.body.report.criterionWordingAvailable, true);
+      assert.equal(emptyReport.body.report.hasSubmittedEvidence, false);
+      assert.equal(emptyReport.body.report.essay.finalEssayText, '');
+      assert.equal(emptyReport.body.report.essay.teacherComment, '');
+      const override = await req(`/task-focus/P3/draft-report?unitId=${unit11}`, { studentId: learner._id });
+      assert.equal(override.body.report.criterionWording, 'Selected learner P3 override');
+      const canonical = nav.body.units.find(u => u.id === unit12).criteria.find(c => c.code === 'P2');
+      assert.equal(canonical.description, 'Official Unit 12 P2 description');
+      assert.ok(canonical.wordingOptions.includes('OTHER UNIT WORDING'));
+      const missing = await req(`/task-focus/D2/draft-report?unitId=${unit11}`, { studentId: learner._id });
+      assert.equal(missing.status, 200, JSON.stringify(missing.body));
+      assert.equal(missing.body.report.criterionWordingAvailable, false);
+      assert.deepEqual(await scoped(() => Draft.find({}).sort({ _id: 1 }).lean()), before);
     });
     await t.test('P2/M2 and same-code reports in separate units keep independent comments and LO', async () => {
       const save = (id, code, comment) => req(`/task-focus/${code}/draft-report?unitId=${id}`, { method: 'PUT', body: { criterionWording: `${comment} LO`, essayTeacherComment: comment, essayNextTime: '', theoryQuestionComments: [] } });

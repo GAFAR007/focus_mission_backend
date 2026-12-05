@@ -473,7 +473,7 @@ function sortedCodes(values) {
   return [...new Set(values.map(value => String(value).toUpperCase()).filter(value => TASK_CODE_PATTERN.test(value)))]
     .sort((a, b) => "PMD".indexOf(a[0]) - "PMD".indexOf(b[0]) || Number(a.slice(1)) - Number(b.slice(1)));
 }
-async function unitCriteria(subjectId, unit) {
+async function unitCriteria(subjectId, unit, { teacherId, studentId } = {}) {
   const records = await Criterion.find({ subjectId, unitId: unit._id }).sort({ baseOrder: 1, _id: 1 }).lean();
   const descriptions = new Map();
   for (const record of records) {
@@ -483,18 +483,43 @@ async function unitCriteria(subjectId, unit) {
     if (descriptions.has(code)) throw createError(409, `More than one ${code} criterion is linked to ${unit.title}.`, "AMBIGUOUS_UNIT_CRITERION");
     descriptions.set(code, String(record.description || record.title.replace(/^([PMD]\d+)[\s:–—-]*/i, "")).trim());
   }
-  const availableCodes = descriptions.size ? [...descriptions.keys()] : (unit.reportTaskCodes || []);
-  return sortedCodes(availableCodes).map(code => ({
-    code, group: ({ P: "Pass", M: "Merit", D: "Distinction" })[code[0]],
-    description: descriptions.get(code) || "",
-  }));
+  // WHY: A partially populated curriculum must not hide configured P/M/D codes.
+  const availableCodes = sortedCodes([...descriptions.keys(), ...(unit.reportTaskCodes || [])]);
+  const savedByCode = new Map();
+  if (teacherId && studentId) {
+    const unitKey = String(unit._id);
+    // WHY: Reuse only this teacher's objective wording or the selected learner's
+    // existing override, within this school, subject and exact unit. Comments,
+    // answers and scores are not queried; other learners' identities are never
+    // included in the response.
+    const drafts = await CriterionReportDraft.find({ subjectId, taskCode: { $in: availableCodes },
+      $or: [{ studentId }, { legacyUnitId: unit._id, updatedBy: teacherId },
+        { [`unitDrafts.${unitKey}.updatedBy`]: teacherId }],
+    }).select(`studentId taskCode legacyUnitId criterionWording updatedBy updatedAt unitDrafts.${unitKey}.criterionWording unitDrafts.${unitKey}.updatedBy unitDrafts.${unitKey}.updatedAt`).lean();
+    const candidates = drafts.map(document => ({ document, draft: scopedReportDraft(document, unit._id) }))
+      .filter(({ document, draft }) => draft && (String(document.studentId) === String(studentId) || String(draft.updatedBy) === String(teacherId)))
+      .sort((a, b) => toTime(b.draft.updatedAt) - toTime(a.draft.updatedAt) || String(a.document._id).localeCompare(String(b.document._id)));
+    for (const { document, draft } of candidates) {
+      const wording = String(draft.criterionWording || "").trim();
+      if (!wording) continue;
+      if (!savedByCode.has(document.taskCode)) savedByCode.set(document.taskCode, []);
+      savedByCode.get(document.taskCode).push(wording);
+    }
+  }
+  return availableCodes.map(code => {
+    // Canonical curriculum wording wins. Otherwise show the latest saved teacher
+    // wording; retain distinct versions so the teacher can choose explicitly.
+    const wordingOptions = [...new Set([descriptions.get(code), ...(savedByCode.get(code) || [])].filter(Boolean))];
+    return { code, group: ({ P: "Pass", M: "Merit", D: "Distinction" })[code[0]],
+      description: wordingOptions[0] || "", wordingOptions };
+  });
 }
-async function resolveReportUnit(subjectId, unitId, taskCode) {
+async function resolveReportUnit(subjectId, unitId, taskCode, wordingContext) {
   if (!unitId || unitId === "unassigned") return null;
   if (!mongoose.isValidObjectId(unitId)) throw createError(400, "Select a valid unit.", "INVALID_REPORT_UNIT");
   const unit = await Unit.findOne({ _id: unitId, subjectId }).lean();
   if (!unit) throw createError(404, "Unit not found in the selected subject.", "REPORT_UNIT_NOT_FOUND");
-  const criteria = await unitCriteria(subjectId, unit);
+  const criteria = await unitCriteria(subjectId, unit, wordingContext);
   if (taskCode && !criteria.some(item => item.code === taskCode)) {
     throw createError(400, "This criterion does not belong to the selected unit.", "CRITERION_UNIT_MISMATCH");
   }
@@ -518,7 +543,7 @@ async function getReportNavigation({ teacherId, studentId, subjectId }) {
   ]);
   const options = [];
   for (const unit of units) {
-    const criteria = await unitCriteria(subjectId, unit);
+    const criteria = await unitCriteria(subjectId, unit, { teacherId, studentId });
     options.push({ id: String(unit._id), title: unit.title, unitNumber: unit.unitNumber || null,
       criteria, workCount: missions.filter(item => String(item.unitId || "") === String(unit._id)).length });
   }
@@ -569,7 +594,7 @@ async function getCriterionDraftReport({ teacherId, studentId, subjectId, taskCo
   });
   const context = await assertTeacherSubjectAccess({ teacherId, studentId, subjectId });
   unitId = await resolveLegacyReportScope({ studentId, subjectId, taskCode: normalizedTaskCode, unitId });
-  const unit = await resolveReportUnit(subjectId, unitId, normalizedTaskCode);
+  const unit = await resolveReportUnit(subjectId, unitId, normalizedTaskCode, { teacherId, studentId });
   const scopeUnitId = unit?._id || null;
   const [missions, draftDocument, certifications, otherUnitEvidence] = await Promise.all([
     Mission.find({
