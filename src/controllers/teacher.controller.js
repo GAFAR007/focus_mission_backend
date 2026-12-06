@@ -526,6 +526,29 @@ async function getStandalonePapers(req, res, next) {
   }
 }
 
+async function getStandalonePaperUnits(req, res, next) {
+  try {
+    const units = await standalonePaperService.listStandalonePaperUnits({
+      teacherId: req.user.id, studentId: req.params.studentId,
+      subjectId: req.params.subjectId,
+    });
+    res.json({ units });
+  } catch (error) { next(error); }
+}
+
+async function assignStandalonePaperUnit(req, res, next) {
+  try {
+    // WHY: Scope and the expected prior assignment are explicit inputs; the
+    // service verifies ownership before changing assignment metadata only.
+    const paper = await standalonePaperService.assignStandalonePaperUnit({
+      teacherId: req.user.id, paperId: req.params.paperId,
+      studentId: req.body.studentId, unitId: req.body.unitId,
+      expectedUnitId: req.body.expectedUnitId,
+    });
+    res.json({ paper });
+  } catch (error) { next(error); }
+}
+
 async function createStandalonePaper(req, res, next) {
   try {
     const paper = await standalonePaperService.createStandalonePaper({
@@ -1171,6 +1194,8 @@ module.exports = {
   archiveMission,
   deleteMission,
   getStandalonePapers,
+  getStandalonePaperUnits,
+  assignStandalonePaperUnit,
   createStandalonePaper,
   updateStandalonePaper,
   updateStandalonePaperImage,

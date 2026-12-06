@@ -13,6 +13,9 @@
  */
 const { normalizeQuestionImage } = require("./questionImage.service");
 const Subject = require("../models/Subject");
+const mongoose = require("mongoose");
+const Unit = require("../models/Unit");
+const StandalonePaperSession = require("../models/StandalonePaperSession");
 const StandalonePaper = require("../models/StandalonePaper");
 const User = require("../models/User");
 const {
@@ -991,6 +994,7 @@ async function loadStandalonePaperForTeacher({
 }) {
   const paper = await StandalonePaper.findById(paperId)
     .populate("subjectId", "name icon color")
+    .populate("unitId", "title unitNumber")
     .lean();
 
   if (!paper) {
@@ -1005,6 +1009,10 @@ async function loadStandalonePaperForTeacher({
 }
 
 function serializeStandalonePaper(paper) {
+  const unit = paper?.unitId?.title ? {
+    id: String(paper.unitId._id), title: paper.unitId.title,
+    unitNumber: paper.unitId.unitNumber || null,
+  } : null;
   const subject = paper?.subjectId &&
     typeof paper.subjectId === "object" &&
     paper.subjectId !== null
@@ -1039,6 +1047,8 @@ function serializeStandalonePaper(paper) {
     id: String(paper?._id || paper?.id || "").trim(),
     teacherId: String(paper?.teacherId || "").trim(),
     studentId: String(paper?.studentId || "").trim(),
+    unitId: String(paper?.unitId?._id || paper?.unitId || ""),
+    unit,
     paperKind: normalizeStandalonePaperKind(paper?.paperKind, { required: false }),
     sessionType: normalizeStandalonePaperSessionType(paper?.sessionType, {
       required: false,
@@ -1082,10 +1092,63 @@ async function listStandalonePapers({
 
   const papers = await StandalonePaper.find(filter)
     .populate("subjectId", "name icon color")
+    .populate("unitId", "title unitNumber")
     .sort({ updatedAt: -1, createdAt: -1 })
     .lean();
 
   return papers.map((paper) => serializeStandalonePaper(paper));
+}
+
+async function listStandalonePaperUnits({ teacherId, studentId, subjectId }) {
+  await assertTeacherOwnsStandalonePaperContext({ teacherId, studentId, subjectId });
+  // WHY: Subject -> Unit is the existing qualification curriculum. Never infer
+  // a unit number from filenames or create units while browsing assessments.
+  const units = await Unit.find({ subjectId, isActive: { $ne: false } }).sort({ unitNumber: 1, baseOrder: 1, title: 1 }).lean();
+  return units.map(unit => ({ id: String(unit._id), title: unit.title,
+    unitNumber: unit.unitNumber || null, criteria: [] }));
+}
+
+async function assignStandalonePaperUnit({ teacherId, paperId, studentId, unitId, expectedUnitId }) {
+  const existing = await loadStandalonePaperForTeacher({ teacherId, paperId });
+  if (String(existing.studentId) !== String(studentId)) {
+    throw createError(403, "This paper does not belong to the selected learner.");
+  }
+  const subjectId = String(existing.subjectId?._id || existing.subjectId);
+  await assertTeacherOwnsStandalonePaperContext({ teacherId, studentId, subjectId });
+  const nextId = String(unitId || "").trim();
+  const previousId = String(existing.unitId?._id || existing.unitId || "");
+  // WHY: Assignment requires an explicit current value so a stale teacher tab
+  // cannot silently overwrite another authorized unit-assignment decision.
+  if (typeof expectedUnitId !== "string" || expectedUnitId !== previousId) {
+    throw createError(409, "The paper's unit changed. Refresh papers and try again.");
+  }
+  if (nextId && (!mongoose.isValidObjectId(nextId) ||
+      !await Unit.exists({ _id: nextId, subjectId, isActive: { $ne: false } }))) {
+    throw createError(400, "Select a saved unit from this learner's subject qualification.");
+  }
+  if (nextId === previousId) return serializeStandalonePaper(existing);
+  // WHY: A sitting in progress must keep its original assignment context.
+  if (await StandalonePaperSession.exists({ paperId, status: "active" })) {
+    throw createError(409, "Wait until the active student sitting finishes before changing its unit.");
+  }
+  // WHY: This is assignment metadata only. Never update question content,
+  // sessions, marks, result packages, other learners or the shared Unit record.
+  const saved = await StandalonePaper.findOneAndUpdate({
+    _id: paperId, teacherId, studentId, unitId: previousId || null,
+  }, {
+    $set: { unitId: nextId || null },
+    $push: { unitAssignmentHistory: {
+      previousUnitId: previousId || null, unitId: nextId || null,
+      teacherId, occurredAt: new Date(),
+    } },
+  }, { new: true, runValidators: true })
+    .populate("subjectId", "name icon color")
+    .populate("unitId", "title unitNumber")
+    .lean();
+  if (!saved) throw createError(409, "The paper changed. Refresh papers and try again.");
+  console.info("[standalone-paper] unit_assigned", { paperId: String(paperId),
+    studentId: String(studentId), teacherId: String(teacherId), unitId: nextId });
+  return serializeStandalonePaper(saved);
 }
 
 async function createStandalonePaper({
@@ -1136,6 +1199,7 @@ async function createStandalonePaper({
 
   const saved = await StandalonePaper.findById(created._id)
     .populate("subjectId", "name icon color")
+    .populate("unitId", "title unitNumber")
     .lean();
 
   console.info("[standalone-paper] created", {
@@ -1244,6 +1308,7 @@ async function updateStandalonePaper({
 
   const saved = await StandalonePaper.findById(paperId)
     .populate("subjectId", "name icon color")
+    .populate("unitId", "title unitNumber")
     .lean();
 
   console.info("[standalone-paper] updated", {
@@ -1363,12 +1428,14 @@ async function updateStandalonePaperImage({ teacherId, paperId, itemIndex, paylo
       [`items.${index}.imageUpdatedAt`]: new Date(),
       [`items.${index}.imageUpdatedBy`]: teacherId,
     } }, { new: true, runValidators: true },
-  ).populate("subjectId", "name icon color").lean();
+  ).populate("subjectId", "name icon color").populate("unitId", "title unitNumber").lean();
   if (!updated) throw createError(409, "The paper changed. Refresh it before saving the picture.");
   return serializeStandalonePaper(updated);
 }
 
 module.exports = {
+  listStandalonePaperUnits,
+  assignStandalonePaperUnit,
   normalizeQuestionImage,
   updateStandalonePaperImage,
   listStandalonePapers,

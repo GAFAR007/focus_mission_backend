@@ -144,6 +144,19 @@ const standalonePaperSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    // WHY: A standalone paper already belongs to one learner. Its optional
+    // curriculum link must not reassign shared units or historical evidence.
+    unitId: { type: mongoose.Schema.Types.ObjectId, ref: "Unit", default: null },
+    unitAssignmentHistory: {
+      type: [{
+        _id: false,
+        previousUnitId: { type: mongoose.Schema.Types.ObjectId, ref: "Unit", default: null },
+        unitId: { type: mongoose.Schema.Types.ObjectId, ref: "Unit", default: null },
+        teacherId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+        occurredAt: { type: Date, required: true },
+      }],
+      default: [],
+    },
     paperKind: {
       type: String,
       enum: ["TEST", "EXAM"],

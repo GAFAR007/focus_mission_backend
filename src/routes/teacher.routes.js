@@ -1138,6 +1138,19 @@ router.delete(
   teacherController.deleteMission,
 );
 
+// WHY: Reuse the teacher role and school middleware for curriculum choices and
+// explicit learner-specific assignment changes, never public paper mutations.
+router.get("/standalone-papers/:studentId/subjects/:subjectId/units", [
+  param("studentId").isMongoId(), param("subjectId").isMongoId(), validateRequest,
+], teacherController.getStandalonePaperUnits);
+
+router.patch("/standalone-papers/:paperId/unit", [
+  param("paperId").isMongoId(), body("studentId").isMongoId(),
+  body("unitId").exists().isString().custom(value => value === "" || /^[a-fA-F0-9]{24}$/.test(value)),
+  body("expectedUnitId").exists().isString().custom(value => value === "" || /^[a-fA-F0-9]{24}$/.test(value)),
+  validateRequest,
+], teacherController.assignStandalonePaperUnit);
+
 router.get(
   "/standalone-papers/:studentId",
   [
