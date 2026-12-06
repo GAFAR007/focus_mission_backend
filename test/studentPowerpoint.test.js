@@ -110,7 +110,8 @@ test('footer references are native editable PowerPoint hyperlinks attached to th
     assert.equal(XMLValidator.validate(slide), true);
     assert.equal(XMLValidator.validate(rels), true);
     assert.ok(slide.includes(`Reference: ${label}`));
-    assert.ok(slide.includes('<a:hlinkClick r:id="reference1"'));
+    assert.match(slide, /<p:cNvPr[^>]+name="Reference:[^"]+">\s*<a:hlinkClick r:id="reference1"/);
+    assert.match(slide, /<a:rPr[^>]*>[^]*?<a:hlinkClick r:id="reference1"/);
     assert.ok(rels.includes(`Target="${target}" TargetMode="External"`));
     assert.ok(!rels.includes(excluded));
     assert.ok(slide.includes('My improved answer (editable)'));
@@ -118,6 +119,9 @@ test('footer references are native editable PowerPoint hyperlinks attached to th
     assert.ok(slide.includes('Own example or evidence area'));
     assert.ok(!slide.includes('Reference card:'));
   }
+  const instructions = await zip.file('ppt/slides/slide2.xml').async('string');
+  assert.ok(instructions.includes('OPEN MY REFERENCES'));
+  assert.ok(instructions.includes('right-click the reference and choose Open Hyperlink'));
 });
 test('real PowerPoint contains independent named PNG sections and native answer text', async () => {
   const bytes = await service.buildStudentPowerpoint({ student: { name: 'Preview Student' }, reports: [report()] });

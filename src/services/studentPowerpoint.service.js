@@ -184,8 +184,8 @@ function portfolioSlides({ student, reports, copyLabel }) {
     section('Title', 76, 54, 1128, 86, '', 'How to use my presentation', 'title'),
     section('Editing guidance', 76, 188, 540, 150, 'EDIT MY ANSWERS', 'Click my answer text to write in my own words.'),
     section('Feedback guidance', 664, 188, 540, 150, 'READ MY SUPPORT', 'Use teacher feedback, or Learn First instructions when feedback is not available.'),
-    section('Replacement guidance', 76, 386, 540, 150, 'REPLACE A SECTION', 'Select an instruction or support image to delete it and add my own work.'),
-    section('Evidence guidance', 664, 386, 540, 150, 'ADD MY EVIDENCE', 'Use the example area for my own images or examples.'),
+    section('Replacement guidance', 76, 386, 540, 150, 'REPLACE A SECTION', 'Select a support image to delete it, then add my own images or expand my answer.'),
+    section('Reference guidance', 664, 386, 540, 150, 'OPEN MY REFERENCES', 'Click a reference in Slide Show. While editing, right-click the reference and choose Open Hyperlink.'),
     footer(2),
   ] });
   if (!reports.length) slides.push({ sections: [
@@ -306,8 +306,11 @@ function answerShape(answer, id, hyperlinkRel = null) {
   // WHY: Answers and references are native, independent text boxes. A real
   // run-level hyperlink survives editing/copying text in PowerPoint; deleting
   // a support image never deletes student writing or its reference text.
+  // WHY: The shape also owns the hyperlink so PowerPoint exposes Open Hyperlink
+  // when the whole reference object is selected, as well as its text runs.
+  const shapeLink = hyperlinkRel ? `<a:hlinkClick r:id="${hyperlinkRel}" tooltip="${xml(answer.hyperlink)}"/>` : '';
   const size = answer.fontSize || 1350;
-  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${xml(answer.name || 'Student answer (editable)')}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(answer.x)}" y="${emu(answer.y)}"/><a:ext cx="${emu(answer.w)}" cy="${emu(answer.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0" tIns="0" bIns="0"><a:noAutofit/></a:bodyPr><a:lstStyle/>${String(answer.text).split('\n').map(line => `<a:p><a:pPr><a:lnSpc><a:spcPct val="120000"/></a:lnSpc></a:pPr><a:r><a:rPr lang="en-GB" sz="${size}"${hyperlinkRel ? ' u="sng"' : ''}><a:solidFill><a:srgbClr val="${answer.color || '182E50'}"/></a:solidFill><a:latin typeface="Arial"/>${hyperlinkRel ? `<a:hlinkClick r:id="${hyperlinkRel}" tooltip="${xml(answer.hyperlink)}"/>` : ''}</a:rPr><a:t xml:space="preserve">${xml(line)}</a:t></a:r><a:endParaRPr lang="en-GB" sz="${size}"/></a:p>`).join('')}</p:txBody></p:sp>`;
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${xml(answer.name || 'Student answer (editable)')}">${shapeLink}</p:cNvPr><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${emu(answer.x)}" y="${emu(answer.y)}"/><a:ext cx="${emu(answer.w)}" cy="${emu(answer.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0" tIns="0" bIns="0"><a:noAutofit/></a:bodyPr><a:lstStyle/>${String(answer.text).split('\n').map(line => `<a:p><a:pPr><a:lnSpc><a:spcPct val="120000"/></a:lnSpc></a:pPr><a:r><a:rPr lang="en-GB" sz="${size}"${hyperlinkRel ? ' u="sng"' : ''}><a:solidFill><a:srgbClr val="${answer.color || '182E50'}"/></a:solidFill><a:latin typeface="Arial"/>${hyperlinkRel ? `<a:hlinkClick r:id="${hyperlinkRel}" tooltip="${xml(answer.hyperlink)}"/>` : ''}</a:rPr><a:t xml:space="preserve">${xml(line)}</a:t></a:r><a:endParaRPr lang="en-GB" sz="${size}"/></a:p>`).join('')}</p:txBody></p:sp>`;
 }
 
 async function buildStudentPowerpoint(portfolio) {
