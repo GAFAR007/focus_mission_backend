@@ -41,7 +41,8 @@ test('Essay and Theory references are editable text with question-specific exter
     const rel = await zip.file(`ppt/slides/_rels/slide${slide}.xml.rels`).async('string');
     assert.equal(XMLValidator.validate(xml), true);
     assert.equal(XMLValidator.validate(rel), true);
-    assert.equal((xml.match(/<a:hlinkClick/g)||[]).length,1);
+    // WHY: Both the whole reference object and its editable text open the same source.
+    assert.equal((xml.match(/<a:hlinkClick/g)||[]).length,2);
     assert.match(rel,/TargetMode="External"/); assert.ok(rel.includes(target));
     assert.ok(xml.includes('Reference: ')); assert.ok(!xml.includes('<p:grpSp>'));
     assert.ok(xml.includes(slide === 3 ? 'My answer stays editable.' : 'Customers can order any time.'));
@@ -52,7 +53,8 @@ test('Essay and Theory references are editable text with question-specific exter
     const reference = shapes.find(shape => shape['p:nvSpPr']['p:cNvPr']['@name'].startsWith('Reference: '));
     assert.ok(reference['p:nvSpPr']['p:cNvSpPr']['@txBox'], 'Reference is an editable text box');
     const run = reference['p:txBody']['a:p']['a:r'];
-    assert.equal(run['a:t']['#text'],slide === 3 ? 'Online business source' : 'Theory source');
+    assert.equal(run['a:t']['#text'],slide === 3 ? 'Reference: Online business source' : 'Reference: Theory source');
+    assert.equal(reference['p:nvSpPr']['p:cNvPr']['a:hlinkClick']['@r:id'],'reference1', 'The reference object uses the same source as its text');
     assert.equal(run['a:rPr']['a:hlinkClick']['@r:id'],'reference1', 'Hyperlink belongs to the editable text run');
     assert.equal(run['a:rPr']['@u'],'sng');
     assert.ok([tree['p:pic']].flat().every(pic=>!pic['p:nvPicPr']['p:cNvPr']['a:hlinkClick']), 'References are not flattened into clickable pictures');
@@ -69,8 +71,9 @@ test('many references continue within their question slides without clipping ans
   assert.equal(slides.map(s=>s.answer.text).join(''),answer);
   assert.equal(slides.map(s=>s.sections.find(x=>x.name==='Learn First instructions').text).join(''),teaching);
   assert.deepEqual(slides.flatMap(s=>s.references.map(x=>x.hyperlink)),refs.map(r=>r.url));
-  assert.deepEqual(slides.flatMap(s=>s.references.map(x=>x.text)),refs.map(r=>r.name));
-  for(const slide of slides) for(const ref of slide.references) assert.ok(ref.y+ref.h<=666);
+  assert.deepEqual(slides.flatMap(s=>s.references.map(x=>x.text)),refs.map(r=>`Reference: ${r.name}`));
+  // WHY: Footer links finish before the separate student/page footer at y=674.
+  for(const slide of slides) for(const ref of slide.references) assert.ok(ref.y+ref.h<=670);
   for(const slide of slides) for(const item of slide.sections) assert.ok(item.y+item.h<=720);
 });
 
