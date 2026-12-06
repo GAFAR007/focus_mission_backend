@@ -1,9 +1,9 @@
 {
-  "version": "2.25.1",
-  "releasedAt": "2026-12-06T07:14:48.780Z",
+  "version": "2.25.2",
+  "releasedAt": "2026-12-06T08:55:18.785Z",
   "source": {
-    "commit": "3061d6db6b196574bfa03b38f4cae4434d06b406",
-    "digest": "7719f3046015911136e70c11f4d7509affc10f7d0d5dc2cf4623d719a5ee4102",
+    "commit": "5ba1a0a3ae933e8062c329c5831f8e86ebb2fcbc",
+    "digest": "2ff14b50810925288b043d81b14f5174feb252f733a712cfff4698a9cd6e06d2",
     "files": {
       ".env.example": "44a1288678e1d796268723e62698599dac225d783bedca7fc1c9402ac2f2eb69",
       ".gitignore": "d97f68d33e0161c095cbb3a4db60e3401b0b3e987c9f4450a784c23b1d2d5ddb",
@@ -99,7 +99,7 @@
       "src/services/resultEvidenceAction.service.js": "d08559cc2ee03badf02b806c79ba416aba7a6367881ce3549904c86c9f85f622",
       "src/services/school.service.js": "dcaeedab633fe3a43c4d9a6bc7cd246a5477cc0158b34c08f53b3ece30a4fce6",
       "src/services/sourceExtraction.service.js": "86e05223948f042b031e3cc45189778dc01d9ab5b2961893d3ef0ea51e0ab5c3",
-      "src/services/standalonePaper.service.js": "786d7e9b28e9fedb026e0e74f29ae45cc76d29b2e2f3b45dc060aa3fab7d32f8",
+      "src/services/standalonePaper.service.js": "3df6a8cfb68effc9e110c949ba4fa990424ada545be6d054d823814af3976b71",
       "src/services/standalonePaperSession.service.js": "57a7c3263e0b0fcf1855cbfd5fb46a4e50b3aad34a9f24e0aea55a1125d4ec85",
       "src/services/student.service.js": "3136a01616846d19fcaec0be26a78fbb08f3775dc7360a8a3fec96f34a7f74cb",
       "src/services/studentPowerpoint.service.js": "98b954d74725eab1d86b5dce24f966e83b06c9564e600075167026f9a1951ea2",
@@ -150,8 +150,8 @@
       "test/standalonePaperFeedback.test.js": "4ac688fcb590b6903e69690ee9381b101cfa4bf699bc4172e098ec10fc30c9bb",
       "test/standalonePaperImages.test.js": "5bb95d42cc718cbd59870e8560649dede0fc3df38cb49c7e8a70fd5c38358d0d",
       "test/standalonePaperRecovery.test.js": "8aba2103310312eee4ad008ae01655654f509f7d723cc04915f45f41e3af8637",
-      "test/standalonePaperReuse.test.js": "d611a867265f674427884644db1ecc67d7ddbe9b2d1ee063e45b6ad8224641fe",
-      "test/standalonePaperUnits.test.js": "126d453434bb55fcf0dbf4fcb42ec2e6c109538ed3dbabffd99bb90897e65cfb",
+      "test/standalonePaperReuse.test.js": "30991b106498198e8af7a5cc40a58f4e78308a604d0b71d9175368c638db6dfd",
+      "test/standalonePaperUnits.test.js": "b13a60cac98927e525f43bf4737cdfd5adfb862811b3732256928449c4ed5eac",
       "test/studentPowerpoint.test.js": "7fbb932ef4038f6480cafc1d0ab76172e5af1d9432c5361ef9d8628f716a17fc",
       "test/studentWorkArchive.test.js": "b5b6e4f480dc0fef203433d318530b1b668cf8180026a718527d802fc8138fea",
       "test/studentWorkUpdates.test.js": "184e32da500b4623592bbc1a044ecf6e0b26d799f58b6a1ef12e4846bb63877e",
@@ -168,7 +168,7 @@
   },
   "validation": {
     "status": "passed",
-    "checkedAt": "2026-12-06T07:18:22.058Z",
+    "checkedAt": "2026-12-06T09:00:23.766Z",
     "backendTests": 306,
     "flutterTests": 474,
     "analysis": "passed",
