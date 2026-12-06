@@ -13,6 +13,7 @@ const { missionName, resultMissionName } = require("./missionNaming.service");
 const xpJourneyService = require("./xpJourney.service");
 const mongoose = require("mongoose");
 const Mission = require("../models/Mission");
+const AuditLog = require("../models/AuditLog");
 const Question = require("../models/Question");
 const ResultPackage = require("../models/ResultPackage");
 const SessionLog = require("../models/SessionLog");
@@ -1097,6 +1098,8 @@ async function completeSession(payload) {
   } finally {
     await session.endSession();
   }
+  // WHY: A recorded retry never runs completion summaries or certification awards.
+  if (result.retryRequired) return result;
   if (result.resultPackageId && payload.missionId) {
     try {
       await missionWorkDraftService.markMissionWorkDraftSubmitted({ studentId: payload.studentId, missionId: payload.missionId, resultPackageId: result.resultPackageId });
@@ -1203,11 +1206,65 @@ async function completeSessionInTransaction(payload, session) {
         resultPackageScoreTotal = 0;
       } else {
         missionQuestionCount = totalQuestions;
-        completedQuestions = totalQuestions;
-        correctAnswers = Math.max(0, Math.min(correctAnswers, totalQuestions));
-        scorePercent = totalQuestions > 0
-          ? Math.round((correctAnswers / totalQuestions) * 100)
-          : 0;
+        const responses = payload?.resultEvidence?.questionResponses;
+        // WHY: Marks come from the saved answer key, never client-supplied totals.
+        if (!Array.isArray(responses) || !responses.length || responses.length > totalQuestions) {
+          throw createError(422, "Submit your saved answers before finishing the mission.");
+        }
+        const seen = new Set();
+        const markedResponses = responses.map((response) => {
+          const index = response?.questionIndex;
+          const selectedIndex = response?.selectedIndex;
+          const question = mission.questions[index];
+          if (!Number.isInteger(index) || index < 0 || index >= totalQuestions ||
+              seen.has(index) || !Number.isInteger(selectedIndex) ||
+              selectedIndex < 0 || selectedIndex >= (question?.options?.length || 0)) {
+            throw createError(422, "Submit one valid answer for each question in order.");
+          }
+          seen.add(index);
+          return { questionIndex: index, selectedIndex,
+            correct: selectedIndex === Number(question.correctIndex) };
+        });
+        completedQuestions = responses.length;
+        correctAnswers = markedResponses.filter((response) => response.correct).length;
+        scorePercent = Math.round((correctAnswers / totalQuestions) * 100);
+        const instantRestart = totalQuestions === 5 || totalQuestions === 8;
+        // WHY: A short learning attempt stops at its first mistake; assessments
+        // must contain every answer before either a score or retry is returned.
+        const ordered = markedResponses.every((response, index) => response.questionIndex === index);
+        const validStoppedAttempt = instantRestart && ordered &&
+          markedResponses.slice(0, -1).every((response) => response.correct) &&
+          markedResponses.at(-1).correct === false;
+        if (completedQuestions !== totalQuestions && !validStoppedAttempt) {
+          throw createError(422, "Answer every question before finishing this assessment.");
+        }
+        const requiredCorrect = calculateRequiredCorrectAnswers(totalQuestions);
+        const retryRequired = instantRestart
+          ? correctAnswers !== totalQuestions
+          : requiredCorrect > 0 && correctAnswers < requiredCorrect;
+        if (retryRequired) {
+          if (instantRestart && !validStoppedAttempt) {
+            throw createError(422, "Restart from Question 1 after the first incorrect answer.");
+          }
+          // WHY: Record the unsuccessful attempt atomically without completing
+          // the mission, snapshotting evidence, sending notifications or XP.
+          const [audit] = await AuditLog.create([{
+            actorId: payload.requesterId || payload.studentId,
+            studentId: payload.studentId,
+            type: "mission_retry_required",
+            message: "Mission attempt recorded; full restart required.",
+            metadata: { missionId: String(mission._id), subjectId: String(mission.subjectId?._id || mission.subjectId),
+              completedQuestions, totalQuestions, correctAnswers, scorePercent,
+              requiredCorrect: instantRestart ? totalQuestions : requiredCorrect,
+              questionResponses: markedResponses, startedAt: mission.startedAt,
+              submittedAt: new Date(), },
+          }], { session });
+          const retryStudent = await User.findOne({ _id: payload.studentId, role: "student" }).session(session);
+          return { retryRequired: true, attemptId: String(audit._id),
+            correctAnswers, completedQuestions, totalQuestions, scorePercent,
+            requiredCorrect: instantRestart ? totalQuestions : requiredCorrect,
+            student: serializeStudent(retryStudent), };
+        }
 
         if (rewardPolicy.awardMode === "score_percent") {
           assessmentXpForSession = calculateAssessmentXp(scorePercent);

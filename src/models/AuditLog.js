@@ -30,13 +30,17 @@ const auditLogSchema = new mongoose.Schema(
     criterionId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Criterion",
-      required: true,
+      // WHY: Mission retries can be timetable work without a criterion record;
+      // existing criterion progression events still require their criterion.
+      required: function () { return this.type !== "mission_retry_required"; },
+      default: null,
       index: true,
     },
     type: {
       type: String,
       enum: [
         "criterion_submitted",
+        "mission_retry_required",
         "learning_check_reset",
         "criterion_approved",
         "revision_requested",

@@ -34,7 +34,8 @@ test('Monday assignment survives Tuesday/Saturday, locks atomically, and preserv
     });
     await Mission.init();
     const payload = { studentId: String(student._id), subjectId: String(subject._id), sessionType: 'afternoon',
-      missionId: String(mission._id), requesterId: String(student._id), requesterRole: 'student', completedQuestions: 5, correctAnswers: 5 };
+      missionId: String(mission._id), requesterId: String(student._id), requesterRole: 'student', completedQuestions: 5, correctAnswers: 5,
+      resultEvidence: { questionResponses: Array.from({ length: 5 }, (_, questionIndex) => ({ questionIndex, selectedIndex: 0 })) } };
     process.env.FOCUS_TEST_DATE_OVERRIDE_ENABLED = 'true';
     process.env.FOCUS_TEST_DATE_OVERRIDE_STUDENT_ID = String(student._id);
     for (const date of ['2026-09-22', '2026-09-26', '2026-10-04']) {
