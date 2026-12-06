@@ -1151,6 +1151,17 @@ router.patch("/standalone-papers/:paperId/unit", [
   validateRequest,
 ], teacherController.assignStandalonePaperUnit);
 
+// WHY: Reuse stays behind the existing school and teacher boundary. Content is
+// assigned only by an explicit POST after the current source revision is chosen.
+router.get("/standalone-papers/:studentId/available", [
+  param("studentId").isMongoId(), validateRequest,
+], teacherController.getReusableStandalonePapers);
+
+router.post("/standalone-papers/:paperId/reuse", [
+  param("paperId").isMongoId(), body("studentId").isMongoId(),
+  body("expectedUpdatedAt").isISO8601(), validateRequest,
+], teacherController.reuseStandalonePaper);
+
 router.get(
   "/standalone-papers/:studentId",
   [

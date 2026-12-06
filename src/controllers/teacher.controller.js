@@ -536,6 +536,25 @@ async function getStandalonePaperUnits(req, res, next) {
   } catch (error) { next(error); }
 }
 
+async function getReusableStandalonePapers(req, res, next) {
+  try {
+    const papers = await standalonePaperService.listReusableStandalonePapers({
+      teacherId: req.user.id, studentId: req.params.studentId,
+    });
+    res.json({ papers });
+  } catch (error) { next(error); }
+}
+
+async function reuseStandalonePaper(req, res, next) {
+  try {
+    const paper = await standalonePaperService.reuseStandalonePaper({
+      teacherId: req.user.id, paperId: req.params.paperId,
+      studentId: req.body.studentId, expectedUpdatedAt: req.body.expectedUpdatedAt,
+    });
+    res.status(201).json({ paper });
+  } catch (error) { next(error); }
+}
+
 async function assignStandalonePaperUnit(req, res, next) {
   try {
     // WHY: Scope and the expected prior assignment are explicit inputs; the
@@ -1155,6 +1174,8 @@ async function removeQuestionReference(req, res, next) {
 }
 
 module.exports = {
+  getReusableStandalonePapers,
+  reuseStandalonePaper,
   getSchoolReportingCalendars,
   getMarkedWorkArchiveOptions,
   exportMarkedStudentWorkArchive,

@@ -18,6 +18,8 @@ const Unit = require("../models/Unit");
 const StandalonePaperSession = require("../models/StandalonePaperSession");
 const StandalonePaper = require("../models/StandalonePaper");
 const User = require("../models/User");
+const Timetable = require("../models/Timetable");
+const StudentCertificationPlan = require("../models/StudentCertificationPlan");
 const {
   extractTextFromUploadedSource,
 } = require("./sourceExtraction.service");
@@ -1108,6 +1110,79 @@ async function listStandalonePaperUnits({ teacherId, studentId, subjectId }) {
     unitNumber: unit.unitNumber || null, criteria: [] }));
 }
 
+async function reusableSubjectIds({ teacherId, studentId }) {
+  await assertTeacherOwnsAssignedStudent({ teacherId, studentId });
+  const [teacher, timetable, plans] = await Promise.all([
+    User.findById(teacherId).select("subjectSpecialty subjectSpecialties assignedStudents").lean(),
+    Timetable.find({ studentId }).select("morningSubject afternoonSubject").lean(),
+    StudentCertificationPlan.find({ studentId, isActive: true }).select("subjectId").lean(),
+  ]);
+  // WHY: The selected learner's saved timetable or active qualification plan
+  // establishes subject enrolment; the teacher's specialty alone does not.
+  const enrolled = [...new Set([
+    ...timetable.flatMap(slot => [slot.morningSubject, slot.afternoonSubject]),
+    ...plans.map(plan => plan.subjectId),
+  ].filter(Boolean).map(String))];
+  const subjects = await Subject.find({ _id: { $in: enrolled } }).select("name").lean();
+  return { teacher, subjectIds: subjects.filter(subject =>
+    teacherCanTeachSubjectName({ teacher, subjectName: subject.name })).map(subject => subject._id) };
+}
+
+async function listReusableStandalonePapers({ teacherId, studentId }) {
+  const { teacher, subjectIds } = await reusableSubjectIds({ teacherId, studentId });
+  const students = await User.find({ _id: { $in: teacher.assignedStudents },
+    role: "student", isArchived: { $ne: true } }).select("_id").lean();
+  const papers = await StandalonePaper.find({ teacherId, studentId: { $in: students.map(s => s._id) },
+    subjectId: { $in: subjectIds } })
+    .select("title paperKind status sessionType updatedAt unitId subjectId items.itemType")
+    .populate("subjectId", "name icon color").populate("unitId", "title unitNumber").lean();
+  // WHY: Numeric curriculum order keeps Unit 2 before Unit 11. Every saved
+  // variation remains selectable, including papers originally made for others.
+  papers.sort((a, b) => (a.subjectId?.name || "").localeCompare(b.subjectId?.name || "") ||
+    (a.unitId?.unitNumber ?? Infinity) - (b.unitId?.unitNumber ?? Infinity) ||
+    (a.unitId?.title || "").localeCompare(b.unitId?.title || "") ||
+    a.title.localeCompare(b.title) || String(a._id).localeCompare(String(b._id)));
+  // WHY: Browsing variations does not need source learner identities, answers,
+  // answer keys, private pictures or complete imported documents.
+  return papers.map(paper => ({ id: String(paper._id), title: paper.title,
+    paperKind: paper.paperKind, status: paper.status, sessionType: paper.sessionType,
+    updatedAt: paper.updatedAt, itemCount: paper.items.length,
+    unitId: String(paper.unitId?._id || ""),
+    unit: paper.unitId ? { id: String(paper.unitId._id), title: paper.unitId.title,
+      unitNumber: paper.unitId.unitNumber ?? null } : null,
+    subject: { id: String(paper.subjectId._id), name: paper.subjectId.name,
+      icon: paper.subjectId.icon, color: paper.subjectId.color } }));
+}
+
+async function reuseStandalonePaper({ teacherId, paperId, studentId, expectedUpdatedAt }) {
+  const source = await loadStandalonePaperForTeacher({ teacherId, paperId });
+  const subjectId = String(source.subjectId?._id || source.subjectId);
+  await assertTeacherOwnsStandalonePaperContext({ teacherId, studentId: String(source.studentId), subjectId });
+  const { subjectIds } = await reusableSubjectIds({ teacherId, studentId });
+  if (!subjectIds.some(id => String(id) === subjectId)) {
+    throw createError(403, "Choose a paper for a subject this learner studies and you teach.");
+  }
+  // WHY: A changed source must be reviewed again before this explicit copy.
+  if (!expectedUpdatedAt || new Date(expectedUpdatedAt).getTime() !== new Date(source.updatedAt).getTime()) {
+    throw createError(409, "The source paper changed. Refresh papers and choose its current variation.");
+  }
+  const unitId = source.unitId?._id || source.unitId || null;
+  if (unitId && !await Unit.exists({ _id: unitId, subjectId, isActive: { $ne: false } })) {
+    throw createError(409, "The source unit is unavailable. Update its unit assignment before reusing it.");
+  }
+  // WHY: Only authored content is copied. Draft status and an unset lesson date
+  // require teacher review; publish/recovery dates, sittings and results stay behind.
+  const content = serializeStandalonePaper(source);
+  const created = await StandalonePaper.create({ teacherId, studentId, subjectId, unitId,
+    paperKind: content.paperKind, sessionType: content.sessionType, title: content.title,
+    teacherNote: content.teacherNote, sourceUnitText: content.sourceUnitText,
+    sourceRawText: content.sourceRawText, sourceFileName: content.sourceFileName,
+    sourceFileType: content.sourceFileType, items: content.items,
+    durationMinutes: content.durationMinutes, targetDate: "", status: "draft",
+    reusedFromPaperId: source._id, reusedFromUpdatedAt: source.updatedAt });
+  return serializeStandalonePaper(await loadStandalonePaperForTeacher({ teacherId, paperId: created._id }));
+}
+
 async function assignStandalonePaperUnit({ teacherId, paperId, studentId, unitId, expectedUnitId }) {
   const existing = await loadStandalonePaperForTeacher({ teacherId, paperId });
   if (String(existing.studentId) !== String(studentId)) {
@@ -1434,6 +1509,8 @@ async function updateStandalonePaperImage({ teacherId, paperId, itemIndex, paylo
 }
 
 module.exports = {
+  listReusableStandalonePapers,
+  reuseStandalonePaper,
   listStandalonePaperUnits,
   assignStandalonePaperUnit,
   normalizeQuestionImage,
