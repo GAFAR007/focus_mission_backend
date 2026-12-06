@@ -40,7 +40,7 @@ test('available subject variations create independent teacher-reviewed drafts', 
       const subject = await Subject.create({ name: 'Business', icon: 'business' });
       const sport = await Subject.create({ name: 'Sport', icon: 'sport' });
       const unit2 = await Unit.create({ subjectId: subject._id, unitNumber: 2, title: 'Unit Two' });
-      const unit11 = await Unit.create({ subjectId: subject._id, unitNumber: 11, title: 'Unit Eleven' });
+      const unit11 = await Unit.create({ subjectId: subject._id, unitNumber: 11, title: 'Unit Eleven', isActive: false, reportTaskCodes: ['P5'] });
       await Timetable.create({ studentId: target._id, day: 'Monday', morningSubject: subject._id, afternoonSubject: sport._id,
         morningTeacherId: teacher._id });
       const content = { teacherId: teacher._id, studentId: sourceStudent._id, subjectId: subject._id, paperKind: 'TEST',
@@ -106,6 +106,7 @@ test('available subject variations create independent teacher-reviewed drafts', 
         }
         assert.equal(JSON.stringify(await Paper.findById(exam._id).lean()), before);
         assert.equal(JSON.stringify(await Sitting.findById(started.session.id).lean()), sittingBefore);
+        assert.equal((await Unit.findById(unit11._id).lean()).isActive, false, 'reusing a report unit must not activate curriculum progression');
       });
       await t.test('stale source, unassigned target, other owner, school, and non-enrolled subject are rejected without a copy', async () => {
         const count = await Paper.countDocuments();

@@ -1101,11 +1101,21 @@ async function listStandalonePapers({
   return papers.map((paper) => serializeStandalonePaper(paper));
 }
 
+function standalonePaperUnitFilter(subjectId) {
+  // WHY: Numbered report units intentionally remain inactive for curriculum
+  // progression, but teachers can still link standalone assessments to them.
+  // Ordinary archived units have no report task codes and stay unavailable.
+  return { subjectId, $or: [
+    { isActive: { $ne: false } },
+    { unitNumber: { $gte: 1 }, "reportTaskCodes.0": { $exists: true } },
+  ] };
+}
+
 async function listStandalonePaperUnits({ teacherId, studentId, subjectId }) {
   await assertTeacherOwnsStandalonePaperContext({ teacherId, studentId, subjectId });
   // WHY: Subject -> Unit is the existing qualification curriculum. Never infer
   // a unit number from filenames or create units while browsing assessments.
-  const units = await Unit.find({ subjectId, isActive: { $ne: false } }).sort({ unitNumber: 1, baseOrder: 1, title: 1 }).lean();
+  const units = await Unit.find(standalonePaperUnitFilter(subjectId)).sort({ unitNumber: 1, baseOrder: 1, title: 1 }).lean();
   return units.map(unit => ({ id: String(unit._id), title: unit.title,
     unitNumber: unit.unitNumber || null, criteria: [] }));
 }
@@ -1167,7 +1177,7 @@ async function reuseStandalonePaper({ teacherId, paperId, studentId, expectedUpd
     throw createError(409, "The source paper changed. Refresh papers and choose its current variation.");
   }
   const unitId = source.unitId?._id || source.unitId || null;
-  if (unitId && !await Unit.exists({ _id: unitId, subjectId, isActive: { $ne: false } })) {
+  if (unitId && !await Unit.exists({ _id: unitId, ...standalonePaperUnitFilter(subjectId) })) {
     throw createError(409, "The source unit is unavailable. Update its unit assignment before reusing it.");
   }
   // WHY: Only authored content is copied. Draft status and an unset lesson date
@@ -1198,7 +1208,7 @@ async function assignStandalonePaperUnit({ teacherId, paperId, studentId, unitId
     throw createError(409, "The paper's unit changed. Refresh papers and try again.");
   }
   if (nextId && (!mongoose.isValidObjectId(nextId) ||
-      !await Unit.exists({ _id: nextId, subjectId, isActive: { $ne: false } }))) {
+      !await Unit.exists({ _id: nextId, ...standalonePaperUnitFilter(subjectId) }))) {
     throw createError(400, "Select a saved unit from this learner's subject qualification.");
   }
   if (nextId === previousId) return serializeStandalonePaper(existing);

@@ -36,6 +36,7 @@ test('unit browsing and explicit assignment retain learner, school, ownership an
       const unit = await Unit.create({ subjectId: subject._id, unitNumber: 11, title: 'Business Online' });
       const nextUnit = await Unit.create({ subjectId: subject._id, unitNumber: 12, title: 'Business Operations' });
       const inactive = await Unit.create({ subjectId: subject._id, unitNumber: 13, title: 'Archived', isActive: false });
+      const reportUnit = await Unit.create({ subjectId: subject._id, unitNumber: 14, title: 'Unit 14', isActive: false, reportTaskCodes: ['P5'] });
       const invalid = await Unit.create({ subjectId: unrelated._id, unitNumber: 1, title: 'Other qualification' });
       const context = { teacherId: String(teacher._id), studentId: String(student._id), subjectId: String(subject._id) };
       server = app.listen(0, '127.0.0.1');
@@ -48,12 +49,12 @@ test('unit browsing and explicit assignment retain learner, school, ownership an
         });
         return { status: result.status, body: await result.json() };
       };
-      await t.test('real active units only, with HTTP auth and subject ownership enforced', async () => {
+      await t.test('active and numbered report units, with HTTP auth and subject ownership enforced', async () => {
         const path = `/standalone-papers/${student._id}/subjects/${subject._id}/units`;
         const result = await request(path);
         assert.equal(result.status, 200, JSON.stringify(result.body));
-        assert.deepEqual(result.body.units.map(u => u.unitNumber), [11, 12]);
-        assert.deepEqual(result.body.units.map(u => u.title), ['Business Online', 'Business Operations']);
+        assert.deepEqual(result.body.units.map(u => u.unitNumber), [11, 12, 14]);
+        assert.deepEqual(result.body.units.map(u => u.title), ['Business Online', 'Business Operations', 'Unit 14']);
         assert.equal((await request(path, { user: student })).status, 403);
         assert.equal((await request(path, { auth: false })).status, 401);
         assert.equal((await request(`/standalone-papers/${student._id}/subjects/${unrelated._id}/units`)).status, 403);
@@ -111,6 +112,14 @@ test('unit browsing and explicit assignment retain learner, school, ownership an
           assert.equal((await request(path, { ...patch, body: { ...patch.body, unitId: '', expectedUnitId: String(unit._id) } })).status, 200);
           assert.equal((await Paper.findById(draft.id).lean()).unitId, null);
           assert.equal((await Paper.findById(draft.id).lean()).unitAssignmentHistory.length, 2);
+          const reportEvidence = JSON.stringify(await Sitting.findById(sitting._id).lean());
+          const reportAssignment = await request(path, { ...patch, body: { ...patch.body, unitId: String(reportUnit._id) } });
+          assert.equal(reportAssignment.status, 200, JSON.stringify(reportAssignment.body));
+          assert.equal(reportAssignment.body.paper.unit.unitNumber, 14);
+          assert.deepEqual((await Paper.findById(draft.id).lean()).items, before.items);
+          assert.equal((await Paper.findById(draft.id).lean()).status, 'published');
+          assert.equal((await Unit.findById(reportUnit._id).lean()).isActive, false, 'assignment must not activate curriculum progression');
+          assert.equal(JSON.stringify(await Sitting.findById(sitting._id).lean()), reportEvidence);
           assert.deepEqual((await service.listStandalonePapers({ teacherId: context.teacherId, studentId: context.studentId, paperKind })).map(p => p.id), [draft.id]);
         });
       }
