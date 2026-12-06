@@ -58,6 +58,67 @@ test('long answers and support paginate losslessly rather than clipping', () => 
   assert.equal(slides.map(slide => slide.answer.text).join(''), answer);
   assert.equal(slides.map(slide => slide.sections.find(section => section.name === 'Teacher feedback').text).join(''), comment);
 });
+test('references stay in a compact footer without splitting ordinary feedback or replacing image space', () => {
+  const sample = report();
+  const feedback = 'You identified that Amazon operates online and that products are delivered to customers. However, the answer does not explain enough about how Amazon actually operates online. Next time, explain that customers can search and browse products, compare items, place orders, make payments online and have products delivered.';
+  sample.essaySupport.text = feedback;
+  sample.essayReferences = [{ name: 'Further reading: About Amazon UK - Amazon Stores', url: 'https://example.org/amazon', addedByRole: 'teacher' }];
+  sample.theoryQuestions = [];
+  const slides = service.portfolioSlides({ student: { name: 'Preview Student' }, reports: [sample], copyLabel: 'Student copy' }).slice(2);
+  assert.equal(slides.length, 1, 'A reference must not create a near-empty feedback continuation');
+  const slide = slides[0];
+  assert.equal(slide.sections.find(item => item.name === 'Teacher feedback').text, feedback);
+  assert.equal(slide.answer.text, sample.essay.finalEssayText);
+  assert.ok(slide.improvement);
+  assert.ok(slide.sections.some(item => item.name === 'Own example or evidence area'));
+  assert.ok(!slide.sections.some(item => item.kind === 'reference'));
+  assert.equal(slide.references[0].text, `Reference: ${sample.essayReferences[0].name}`);
+  assert.equal(slide.references[0].hyperlink, sample.essayReferences[0].url);
+  assert.ok(slide.references[0].y >= 640);
+  assert.ok(slide.references[0].y + slide.references[0].h <= 670);
+});
+test('long source names and reference overflow remain complete and clear of editable work and the page footer', () => {
+  const sample = report('Exact student answer.');
+  sample.essayReferences = Array.from({length: 20}, (_, index) => ({name: `${index} ${'W'.repeat(157)}`, url: `https://example.org/source?item=${index}&view=full`}));
+  sample.theoryQuestions = [];
+  const slides = service.portfolioSlides({student: {name: 'Preview Student'}, reports: [sample], copyLabel: 'Student copy'}).slice(2);
+  assert.deepEqual(slides.flatMap(slide => slide.references.map(ref => ref.hyperlink)), sample.essayReferences.map(ref => ref.url));
+  assert.deepEqual(slides.flatMap(slide => slide.references.map(ref => ref.text.replaceAll('\n', ''))), sample.essayReferences.map(ref => `Reference: ${ref.name}`), 'Never shorten a source name to fit');
+  assert.equal(slides.map(slide => slide.answer.text).join(''), 'Exact student answer.');
+  for (const slide of slides) {
+    let bottom = 0;
+    for (const ref of slide.references) {
+      assert.ok(ref.y >= bottom);
+      assert.ok(ref.y + ref.h <= 670);
+      for (const item of slide.sections.filter(item => ['Improvement area','Own example or evidence area'].includes(item.name))) {
+        assert.ok(item.h > 60);
+        assert.ok(item.y + item.h < ref.y);
+      }
+      assert.ok(slide.improvement.y + slide.improvement.h < ref.y);
+      bottom = ref.y + ref.h;
+    }
+  }
+});
+test('footer references are native editable PowerPoint hyperlinks attached to the correct question', async () => {
+  const sample = report();
+  sample.essayReferences = [{name: 'Essay source & details', url: 'https://example.org/essay?a=1&b=2'}];
+  sample.theoryQuestions[0].references = [{name: 'Theory source', url: 'https://example.org/theory'}];
+  const zip = await JSZip.loadAsync(await service.buildStudentPowerpoint({student: {name: 'Preview Student'}, reports: [sample], copyLabel: 'Student copy'}));
+  for (const [number, label, target, excluded] of [[3, 'Essay source &amp; details', 'https://example.org/essay?a=1&amp;b=2', 'https://example.org/theory'], [4, 'Theory source', 'https://example.org/theory', 'https://example.org/essay']]) {
+    const slide = await zip.file(`ppt/slides/slide${number}.xml`).async('string');
+    const rels = await zip.file(`ppt/slides/_rels/slide${number}.xml.rels`).async('string');
+    assert.equal(XMLValidator.validate(slide), true);
+    assert.equal(XMLValidator.validate(rels), true);
+    assert.ok(slide.includes(`Reference: ${label}`));
+    assert.ok(slide.includes('<a:hlinkClick r:id="reference1"'));
+    assert.ok(rels.includes(`Target="${target}" TargetMode="External"`));
+    assert.ok(!rels.includes(excluded));
+    assert.ok(slide.includes('My improved answer (editable)'));
+    assert.ok(slide.includes('Teacher feedback') || slide.includes('Learn First instructions'));
+    assert.ok(slide.includes('Own example or evidence area'));
+    assert.ok(!slide.includes('Reference card:'));
+  }
+});
 test('real PowerPoint contains independent named PNG sections and native answer text', async () => {
   const bytes = await service.buildStudentPowerpoint({ student: { name: 'Preview Student' }, reports: [report()] });
   const zip = await JSZip.loadAsync(bytes);

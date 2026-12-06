@@ -197,30 +197,48 @@ function portfolioSlides({ student, reports, copyLabel }) {
     const safe = references.map(ref => {
       try { return { ...ref, ...validateReference(ref.name, ref.url) }; } catch { return null; }
     }).filter(Boolean);
-    const hasReferences = safe.length > 0;
     const answers = splitText(answer, 520, 205);
     const prompts = splitText(question, 1120, 52, 17);
-    const comments = splitText(support.text, 484, hasReferences ? 140 : 240);
+    // WHY: A source belongs in the footer, not in the feedback/image space.
+    // Keep the full support capacity so a short reference cannot force the
+    // last sentence of feedback onto an otherwise empty continuation slide.
+    const comments = splitText(support.text, 484, 240);
+    const referenceMeasure = new PDFDocument({ autoFirstPage: false });
+    referenceMeasure.font('Helvetica').fontSize(12);
     const count = Math.max(answers.length, prompts.length, comments.length, Math.ceil(safe.length / 2));
     for (let page = 0; page < count; page++) {
+      const pageReferences = safe.slice(page * 2, page * 2 + 2).map(ref => {
+        const lines = [];
+        let line = '';
+        // WHY: PowerPoint wraps long unbroken names differently from PDFKit.
+        // Explicit measured lines leave a font-metric margin, keeping every
+        // character visible without spilling into the next link or page footer.
+        for (const character of `Reference: ${ref.name}`) {
+          if (line && referenceMeasure.widthOfString(line + character) > 1100) {
+            const boundary = line.search(/\s+\S*$/);
+            const end = boundary > line.length / 2 ? boundary + 1 : line.length;
+            lines.push(line.slice(0, end));
+            line = line.slice(end);
+          }
+          line += character;
+        }
+        if (line) lines.push(line);
+        return { name: `Reference: ${ref.name} (editable)`, text: lines.join('\n'), hyperlink: ref.url,
+          x: 72, w: 1134, h: lines.length * 18 + 4, fontSize: 900, color: '3864C5' };
+      });
+      let referenceY = 670 - pageReferences.reduce((height, ref) => height + ref.h, 0);
+      const lowerPanelBottom = Math.min(640, referenceY - 12);
+      for (const ref of pageReferences) { ref.y = referenceY; referenceY += ref.h; }
       slides.push({ sections: [
         section('Heading and learning objective', 0, 0, 1280, 150, `${report.taskCode}   ${title}${page ? ' (continued)' : ''}`, prompts[page] || '', 'header'),
         section('Original answer panel', 72, 158, 576, 292, 'MY ORIGINAL ANSWER (EDITABLE)'),
-        section('Improvement area', 72, 466, 576, 174, 'MY IMPROVED ANSWER'),
-        section(support.label === 'TEACHER FEEDBACK' ? 'Teacher feedback' : 'Learn First instructions', 670, 158, 536, hasReferences ? 220 : 322, support.label, comments[page] || '', 'support'),
-        // WHY: Only the reference card and attribution label are images. Its
-        // name and hyperlink remain native text, independently editable beside
-        // the answer/teaching for this exact question, including continuations.
-        ...(hasReferences ? safe.slice(page * 2, page * 2 + 2).map((ref, index) => (
-          section(`Reference card: ${ref.name}`, 670, 394 + index * 128, 536, 114,
-            ref.addedByRole === 'teacher' ? 'TEACHER REFERENCE — CLICK TO OPEN' : 'STUDENT REFERENCE — CLICK TO OPEN',
-            '', 'reference')
-        )) : [section('Own example or evidence area', 670, 496, 536, 144, 'MY OWN EXAMPLE OR EVIDENCE')]),
+        section('Improvement area', 72, 466, 576, lowerPanelBottom - 466, 'MY IMPROVED ANSWER'),
+        section(support.label === 'TEACHER FEEDBACK' ? 'Teacher feedback' : 'Learn First instructions', 670, 158, 536, 322, support.label, comments[page] || '', 'support'),
+        // WHY: Keep a separate replaceable image area even when sources exist.
+        // Long source names wrap upwards above the footer without covering it.
+        section('Own example or evidence area', 670, 496, 536, lowerPanelBottom - 496, 'MY OWN EXAMPLE OR EVIDENCE'),
         footer(slides.length + 1, `${report.subject.name}  ${report.unit?.title || 'Unit not assigned'}`),
-      ], references: safe.slice(page * 2, page * 2 + 2).map((ref, index) => ({
-        name: `Reference: ${ref.name} (editable)`, text: ref.name, hyperlink: ref.url,
-        x: 690, y: 432 + index * 128, w: 492, h: 66, fontSize: 1200, color: '3864C5',
-      })), answer: { text: answers[page] || '', x: 94, y: 207, w: 532, h: 224 }, improvement: copyLabel ? { text: ' ', name: 'My improved answer (editable)', x: 94, y: 515, w: 532, h: 105 } : null, context: `${report.subject.name} / ${report.unit?.title || 'Unit not assigned'} / ${report.taskCode}` });
+      ], references: pageReferences, answer: { text: answers[page] || '', x: 94, y: 207, w: 532, h: 224 }, improvement: copyLabel ? { text: ' ', name: 'My improved answer (editable)', x: 94, y: 515, w: 532, h: lowerPanelBottom - 535 } : null, context: `${report.subject.name} / ${report.unit?.title || 'Unit not assigned'} / ${report.taskCode}` });
     }
   }
   for (const report of reports) {
