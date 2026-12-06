@@ -430,7 +430,7 @@ function extractImportedQuestionSections(questionBody) {
   return sections;
 }
 
-function inferImportedItemType({ heading, sections, prompt }) {
+function inferImportedItemType({ heading, sections, prompt, importKind }) {
   const explicitType = String(sections.type || "").trim();
 
   if (explicitType) {
@@ -450,6 +450,12 @@ function inferImportedItemType({ heading, sections, prompt }) {
 
   if (normalizedHeading.includes("theory")) {
     return "THEORY";
+  }
+
+  // WHY: Essay uploads can label sentence-builder gaps as Question 1. Their
+  // optional A-D support must not turn the gap into an objective-only item.
+  if (importKind === "FILL_GAP" && /{blank}|_{3,}/i.test(String(prompt || ""))) {
+    return "FILL_GAP";
   }
 
   if (normalizeImportedTextBlock(sections.options)) {
@@ -589,12 +595,32 @@ function normalizeStandalonePaperItems(items) {
         );
       }
 
+      const suppliedOptions = Array.isArray(item?.options)
+        ? item.options.map((value) => String(value || "").trim())
+        : [];
+      const options = suppliedOptions.some(Boolean) ? suppliedOptions : [];
+      // WHY: Optional essay choices must be complete and include an accepted
+      // answer. Marking still uses the saved text, never a client answer index.
+      if (
+        options.length &&
+        (options.length !== 4 || options.some((value) => !value))
+      ) {
+        throw createError(400, `${itemLabel} essay choices need exactly four options.`);
+      }
+      if (
+        options.length &&
+        !options.some((option) => resolvedAcceptedAnswers.some(
+          (answer) => normalizeForMatch(answer) === normalizeForMatch(option),
+        ))
+      ) {
+        throw createError(400, `${itemLabel} essay choices must include an accepted answer.`);
+      }
       return {
         ...image,
         itemType,
         learningText,
         prompt,
-        options: [],
+        options,
         correctIndex: -1,
         expectedAnswer,
         acceptedAnswers: resolvedAcceptedAnswers,
@@ -662,6 +688,7 @@ function parseImportedStandalonePaperFromText(sourceText, { importKind = "" } = 
       heading: block.heading,
       sections,
       prompt,
+      importKind: normalizedImportKind,
     });
 
     if (normalizedImportKind && itemType !== normalizedImportKind) {
@@ -723,7 +750,9 @@ function parseImportedStandalonePaperFromText(sourceText, { importKind = "" } = 
         itemType,
         learningText,
         prompt,
-        options: [],
+        // WHY: Preserve supplied A-D choices instead of silently discarding
+        // the essay-builder support when importing a Test or Exam draft.
+        options: sections.options ? parseImportedOptionList(sections.options) : [],
         correctIndex: -1,
         expectedAnswer,
         acceptedAnswers: acceptedAnswers.length > 0

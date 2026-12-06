@@ -42,6 +42,11 @@ const standalonePaperItemSchema = new mongoose.Schema(
       default: [],
       validate: {
         validator(value) {
+          // WHY: Essay-builder fill-gap items may offer four reviewed choices
+          // while retaining the existing text-answer marking contract.
+          if (this.itemType === "FILL_GAP") {
+            return Array.isArray(value) && (value.length === 0 || value.length === 4);
+          }
           if (this.itemType !== "OBJECTIVE") {
             return Array.isArray(value) && value.length === 0;
           }
