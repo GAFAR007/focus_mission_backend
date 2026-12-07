@@ -1,7 +1,7 @@
 /**
  * WHAT:
  * auth.routes registers public login and access verification, school-gated
- * demo-account lookup, and protected profile routes.
+ * demo-account lookup, authenticated student-to-teacher switching, and profile routes.
  * WHY:
  * Authentication needs a small dedicated route surface so credentials and
  * profile updates stay separate from subject and progression flows.
@@ -17,7 +17,7 @@ const authController = require("../controllers/auth.controller");
 const {
   requireSchoolAccess,
 } = require("../middleware/accessGate.middleware");
-const { protect } = require("../middleware/auth.middleware");
+const { protect, authorizeSourceRoles } = require("../middleware/auth.middleware");
 const { validateRequest } = require("../middleware/validate.middleware");
 
 const router = express.Router();
@@ -87,6 +87,20 @@ router.get(
   ],
   authController.getDemoAccounts,
 );
+
+// WHY: The existing student session replaces a second access-code prompt only
+// for this narrow switch. It never opens the public staff Quick Fill endpoint.
+router.get("/teacher-switch/accounts", protect, authorizeSourceRoles("student"), [
+  query("query").isString().bail().trim().isLength({ min: 1, max: 120 })
+    .withMessage("Enter up to 120 characters to find a teacher."),
+  validateRequest,
+], authController.teacherSwitchAccounts);
+
+router.post("/teacher-switch/login", protect, authorizeSourceRoles("student"), [
+  body("email").isEmail().withMessage("A valid email is required."),
+  body("password").isLength({ min: 8 }).withMessage("Password must be at least 8 characters."),
+  validateRequest,
+], authController.teacherSwitchLogin);
 
 router.get("/me", protect, authController.me);
 

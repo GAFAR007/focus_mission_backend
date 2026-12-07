@@ -8,7 +8,7 @@
  * journey logic.
  * HOW:
  * Delegate to auth.service and return stable JSON payloads for login,
- * demo-account lookup, me, and avatar updates.
+ * demo-account lookup, student-authorised teacher switching, me, and avatar updates.
  */
 const authService = require("../services/auth.service");
 
@@ -31,6 +31,23 @@ async function getDemoAccounts(req, res, next) {
   } catch (error) {
     next(error);
   }
+}
+
+async function teacherSwitchAccounts(req, res, next) {
+  try {
+    const accounts = await authService.listTeacherSwitchAccounts({ query: req.query.query });
+    res.json({ accounts });
+  } catch (error) { next(error); }
+}
+
+async function teacherSwitchLogin(req, res, next) {
+  try {
+    // WHY: Pass credentials only; role and school are enforced server-side.
+    const result = await authService.loginTeacherFromStudent({
+      email: req.body.email, password: req.body.password,
+    });
+    res.json(result);
+  } catch (error) { next(error); }
 }
 
 async function me(req, res, next) {
@@ -71,6 +88,8 @@ async function confirmPasswordReset(req, res, next) {
 
 module.exports = {
   login,
+  teacherSwitchAccounts,
+  teacherSwitchLogin,
   getDemoAccounts,
   me,
   updateAvatar,

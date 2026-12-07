@@ -9,6 +9,8 @@
  * HOW:
  * Validate credentials against stored hashes, issue JWT tokens, update the
  * first-login and journey fields, then serialize user-safe profile data.
+ * Authenticated students can find active teacher emails in their own school
+ * and switch only after the same password validation confirms a teacher role.
  */
 const xpJourneyService = require("./xpJourney.service");
 const bcrypt = require("bcryptjs");
@@ -312,7 +314,7 @@ function serializeAuthSession(
   };
 }
 
-async function login({ email, password }) {
+async function login({ email, password }, { requiredRole } = {}) {
   ensureDatabaseReady();
   const normalizedEmail = normalizeEmail(email);
 
@@ -320,7 +322,9 @@ async function login({ email, password }) {
     "+passwordHash +passwordResetCodeHash +passwordResetCodeExpiresAt",
   );
 
-  if (!user) {
+  if (!user || (requiredRole && user.role !== requiredRole)) {
+    // WHY: A student switch must never mint a session for another student or
+    // management account; the required role is supplied by the server only.
     // WHY: The service returns the same message for missing users and bad
     // passwords so the login boundary does not leak which emails exist.
     throw createError(401, AUTH_GENERIC_FAILURE_MESSAGE);
@@ -459,6 +463,29 @@ async function listDemoAccounts({ role, accessGroup }) {
   // WHY: An authorised Quick Fill list exposes only the fields needed for
   // login chips, never password hashes or assignment relationships.
   return users.map(serializeDemoAccount);
+}
+
+
+async function listTeacherSwitchAccounts({ query }) {
+  ensureDatabaseReady();
+  const prefix = String(query || "").trim().toLowerCase();
+  // WHY: Keep suggestions bounded and literal, including one-letter searches;
+  // authenticated request scope supplies the school, never a client school ID.
+  if (!prefix || prefix.length > 120) return [];
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const users = await User.find({
+    role: "teacher",
+    isArchived: { $ne: true },
+    $or: [{ email: { $regex: `^${escaped}`, $options: "i" } },
+          { name: { $regex: `^${escaped}`, $options: "i" } }],
+  }).sort({ email: 1 }).limit(5).select("name email").lean();
+  return users.map(user => ({ name: user.name, email: user.email, role: "teacher" }));
+}
+
+async function loginTeacherFromStudent(credentials) {
+  // WHY: Reuse password and archived-account checks without trusting a role
+  // sent in the body or bypassing the authenticated student's school scope.
+  return login(credentials, { requiredRole: "teacher" });
 }
 
 async function getCurrentUser(userId) {
@@ -645,6 +672,8 @@ async function confirmPasswordReset({
 
 module.exports = {
   login,
+  listTeacherSwitchAccounts,
+  loginTeacherFromStudent,
   listDemoAccounts,
   getCurrentUser,
   updateAvatar,
