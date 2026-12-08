@@ -115,6 +115,9 @@ router.patch("/students/:studentId/seasonal-theme", protect,
     param("studentId").isMongoId().withMessage("Valid student id is required."),
     body("theme").isIn(["off", "winter", "kindness", "easter", "christmas", "calm"])
       .withMessage("Choose an available student theme."),
+    // WHY: Staff select the maximum motion level independently of decoration.
+    body("animationLevel").optional().isIn(["off", "calm", "interactive"])
+      .withMessage("Choose Off, Calm or Interactive animations."),
     validateRequest,
   ], authController.setStudentSeasonalTheme);
 

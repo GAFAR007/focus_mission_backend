@@ -693,19 +693,25 @@ async function seasonalThemeStudent(actorId, studentId, write = false) {
 
 async function getStudentSeasonalTheme(actorId, studentId) {
   const student = await seasonalThemeStudent(actorId, studentId);
-  return { theme: student.studentSeasonalTheme || "off" };
+  return { theme: student.studentSeasonalTheme || "off", animationLevel: student.studentSeasonalAnimationLevel || "calm" };
 }
 
-async function setStudentSeasonalTheme(actorId, studentId, theme) {
+async function setStudentSeasonalTheme(actorId, studentId, theme, animationLevel) {
   // WHY: Reject unsupported presentation values even when called outside HTTP.
   if (!["off", "winter", "kindness", "easter", "christmas", "calm"].includes(theme)) {
     const error = createError(422, "Choose an available student theme.");
     error.code = "SEASONAL_THEME_INVALID";
     throw error;
   }
-  await seasonalThemeStudent(actorId, studentId, true);
+  // WHY: Reject invalid ceilings before persistence; omitted fields preserve the
+  // saved choice for older clients instead of silently increasing animation.
+  if (animationLevel !== undefined && !["off", "calm", "interactive"].includes(animationLevel)) {
+    throw createError(422, "Choose Off, Calm or Interactive animations.");
+  }
+  const student = await seasonalThemeStudent(actorId, studentId, true);
+  const level = animationLevel ?? student.studentSeasonalAnimationLevel ?? "calm";
   const result = await User.updateOne({ _id: studentId, role: "student", isArchived: { $ne: true } }, {
-    $set: { studentSeasonalTheme: theme, seasonalThemeUpdatedBy: actorId, seasonalThemeUpdatedAt: new Date() },
+    $set: { studentSeasonalTheme: theme, studentSeasonalAnimationLevel: level, seasonalThemeUpdatedBy: actorId, seasonalThemeUpdatedAt: new Date() },
   }, { runValidators: true });
   // WHY: An archive between authorization and persistence must not report a save.
   if (!result.matchedCount) {
@@ -714,7 +720,7 @@ async function setStudentSeasonalTheme(actorId, studentId, theme) {
     throw error;
   }
   console.info("[student-theme] Staff preference saved", { theme });
-  return { theme };
+  return { theme, animationLevel: level };
 }
 
 module.exports = {

@@ -96,8 +96,8 @@ async function getStudentSeasonalTheme(req, res, next) {
 
 async function setStudentSeasonalTheme(req, res, next) {
   try {
-    // WHY: Pass only the validated theme; clients cannot supply updater identity.
-    res.json(await authService.setStudentSeasonalTheme(req.user.id, req.params.studentId, req.body.theme));
+    // WHY: Pass only validated presentation choices; clients cannot supply updater identity.
+    res.json(await authService.setStudentSeasonalTheme(req.user.id, req.params.studentId, req.body.theme, req.body.animationLevel));
   } catch (error) { next(error); }
 }
 

@@ -41,7 +41,7 @@ test('student seasonal themes remain staff controlled and school scoped', { skip
       return { status: response.status, body: await response.json() };
     };
     await t.test('starts off, and only the learner may read their own preference', async () => {
-      assert.deepEqual((await request(student)).body, { theme: 'off' });
+      assert.deepEqual((await request(student)).body, { theme: 'off', animationLevel: 'calm' });
       assert.equal((await request(null)).status, 401);
       assert.equal((await request(peer)).status, 403);
       assert.equal((await request(student, student._id, { theme: 'christmas' })).status, 403);
@@ -52,12 +52,26 @@ test('student seasonal themes remain staff controlled and school scoped', { skip
         const actor = theme === 'easter' ? manager : teacher;
         const result = await request(actor, student._id, { theme, seasonalThemeUpdatedBy: peer._id });
         assert.equal(result.status, 200, JSON.stringify(result));
-        assert.deepEqual((await request(student)).body, { theme });
+        assert.deepEqual((await request(student)).body, { theme, animationLevel: 'calm' });
         const saved = await runInSchool(schools[0]._id, () => User.findById(student._id).lean());
         assert.equal(String(saved.seasonalThemeUpdatedBy), String(actor._id));
         assert.ok(saved.seasonalThemeUpdatedAt instanceof Date);
         assert.equal(saved.xp, 45);
       }
+    });
+    await t.test('staff set motion ceilings and older clients preserve them', async () => {
+      for (const animationLevel of ['off', 'calm', 'interactive']) {
+        const result = await request(teacher, student._id, { theme: 'christmas', animationLevel });
+        assert.equal(result.status, 200);
+        assert.deepEqual(result.body, { theme: 'christmas', animationLevel });
+        assert.deepEqual((await request(student)).body, { theme: 'christmas', animationLevel });
+        assert.deepEqual((await request(manager, student._id, { theme: 'winter' })).body, { theme: 'winter', animationLevel });
+      }
+      for (const animationLevel of ['unknown', '', true, null]) {
+        assert.equal((await request(manager, student._id, { theme: 'christmas', animationLevel })).status, 422);
+      }
+      assert.equal((await request(student, student._id, { theme: 'christmas', animationLevel: 'interactive' })).status, 403);
+      await request(manager, student._id, { theme: 'off', animationLevel: 'calm' });
     });
     await t.test('unassigned teachers cannot read or change a preference', async () => {
       assert.equal((await request(unassigned)).status, 403);
@@ -74,7 +88,7 @@ test('student seasonal themes remain staff controlled and school scoped', { skip
       for (const theme of ['unknown', '', true, null]) {
         assert.equal((await request(manager, student._id, { theme })).status, 422);
       }
-      assert.deepEqual((await request(student)).body, { theme: 'off' });
+      assert.deepEqual((await request(student)).body, { theme: 'off', animationLevel: 'calm' });
     });
     await t.test('archived learners cannot be configured', async () => {
       await runInSchool(schools[0]._id, () => User.updateOne({ _id: peer._id }, { $set: { isArchived: true } }));

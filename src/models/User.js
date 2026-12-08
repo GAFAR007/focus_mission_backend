@@ -82,6 +82,8 @@ const userSchema = new mongoose.Schema(
       enum: ["off", "winter", "kindness", "easter", "christmas", "calm"],
       default: "off",
     },
+    // WHY: Staff cap optional character motion independently of the theme.
+    studentSeasonalAnimationLevel: { type: String, enum: ["off", "calm", "interactive"], default: "calm" },
     seasonalThemeUpdatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     seasonalThemeUpdatedAt: { type: Date, default: null },
     xpOpeningBalance: { type: Number, default: 0 },
