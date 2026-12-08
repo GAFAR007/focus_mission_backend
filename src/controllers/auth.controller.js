@@ -97,7 +97,7 @@ async function getStudentSeasonalTheme(req, res, next) {
 async function setStudentSeasonalTheme(req, res, next) {
   try {
     // WHY: Pass only validated presentation choices; clients cannot supply updater identity.
-    res.json(await authService.setStudentSeasonalTheme(req.user.id, req.params.studentId, req.body.theme, req.body.animationLevel));
+    res.json(await authService.setStudentSeasonalTheme(req.user.id, req.params.studentId, req.body.theme, req.body.animationLevel, req.body.voicePack));
   } catch (error) { next(error); }
 }
 

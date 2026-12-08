@@ -118,6 +118,9 @@ router.patch("/students/:studentId/seasonal-theme", protect,
     // WHY: Staff select the maximum motion level independently of decoration.
     body("animationLevel").optional().isIn(["off", "calm", "interactive"])
       .withMessage("Choose Off, Calm or Interactive animations."),
+    // WHY: A finite free-only registry prevents arbitrary providers or billing.
+    body("voicePack").optional().isIn(["off", "kokoro-free-v1"])
+      .withMessage("Choose the free bundled voice pack or Off."),
     validateRequest,
   ], authController.setStudentSeasonalTheme);
 

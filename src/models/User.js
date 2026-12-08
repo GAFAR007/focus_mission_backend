@@ -84,6 +84,8 @@ const userSchema = new mongoose.Schema(
     },
     // WHY: Staff cap optional character motion independently of the theme.
     studentSeasonalAnimationLevel: { type: String, enum: ["off", "calm", "interactive"], default: "calm" },
+    // WHY: Only a management-approved, bundled free voice pack may be offered.
+    studentChristmasVoicePack: { type: String, enum: ["off", "kokoro-free-v1"], default: "off" },
     seasonalThemeUpdatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
     seasonalThemeUpdatedAt: { type: Date, default: null },
     xpOpeningBalance: { type: Number, default: 0 },

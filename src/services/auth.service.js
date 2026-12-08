@@ -693,10 +693,10 @@ async function seasonalThemeStudent(actorId, studentId, write = false) {
 
 async function getStudentSeasonalTheme(actorId, studentId) {
   const student = await seasonalThemeStudent(actorId, studentId);
-  return { theme: student.studentSeasonalTheme || "off", animationLevel: student.studentSeasonalAnimationLevel || "calm" };
+  return { theme: student.studentSeasonalTheme || "off", animationLevel: student.studentSeasonalAnimationLevel || "calm", voicePack: student.studentChristmasVoicePack || "off" };
 }
 
-async function setStudentSeasonalTheme(actorId, studentId, theme, animationLevel) {
+async function setStudentSeasonalTheme(actorId, studentId, theme, animationLevel, voicePack) {
   // WHY: Reject unsupported presentation values even when called outside HTTP.
   if (!["off", "winter", "kindness", "easter", "christmas", "calm"].includes(theme)) {
     const error = createError(422, "Choose an available student theme.");
@@ -709,9 +709,17 @@ async function setStudentSeasonalTheme(actorId, studentId, theme, animationLevel
     throw createError(422, "Choose Off, Calm or Interactive animations.");
   }
   const student = await seasonalThemeStudent(actorId, studentId, true);
+  // WHY: Read the persisted source role, never a client token role, before
+  // approving audio. Teachers retain appearance control but cannot approve packs.
+  if (voicePack !== undefined) {
+    if (!["off", "kokoro-free-v1"].includes(voicePack)) throw createError(422, "Choose the free bundled voice pack or Off.");
+    const administrator = await User.findOne({ _id: actorId, role: "management", isArchived: { $ne: true } }).lean();
+    if (!administrator) throw createError(403, "Only management can approve character voices.");
+  }
   const level = animationLevel ?? student.studentSeasonalAnimationLevel ?? "calm";
+  const voices = voicePack ?? student.studentChristmasVoicePack ?? "off";
   const result = await User.updateOne({ _id: studentId, role: "student", isArchived: { $ne: true } }, {
-    $set: { studentSeasonalTheme: theme, studentSeasonalAnimationLevel: level, seasonalThemeUpdatedBy: actorId, seasonalThemeUpdatedAt: new Date() },
+    $set: { studentSeasonalTheme: theme, studentSeasonalAnimationLevel: level, ...(voicePack !== undefined ? { studentChristmasVoicePack: voices } : {}), seasonalThemeUpdatedBy: actorId, seasonalThemeUpdatedAt: new Date() },
   }, { runValidators: true });
   // WHY: An archive between authorization and persistence must not report a save.
   if (!result.matchedCount) {
@@ -720,7 +728,7 @@ async function setStudentSeasonalTheme(actorId, studentId, theme, animationLevel
     throw error;
   }
   console.info("[student-theme] Staff preference saved", { theme });
-  return { theme, animationLevel: level };
+  return { theme, animationLevel: level, voicePack: voices };
 }
 
 module.exports = {
