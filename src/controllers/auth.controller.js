@@ -86,7 +86,24 @@ async function confirmPasswordReset(req, res, next) {
   }
 }
 
+async function getStudentSeasonalTheme(req, res, next) {
+  try {
+    // WHY: Visible student pages must see staff changes on their next refresh.
+    res.set("Cache-Control", "no-store");
+    res.json(await authService.getStudentSeasonalTheme(req.user.id, req.params.studentId));
+  } catch (error) { next(error); }
+}
+
+async function setStudentSeasonalTheme(req, res, next) {
+  try {
+    // WHY: Pass only the validated theme; clients cannot supply updater identity.
+    res.json(await authService.setStudentSeasonalTheme(req.user.id, req.params.studentId, req.body.theme));
+  } catch (error) { next(error); }
+}
+
 module.exports = {
+  getStudentSeasonalTheme,
+  setStudentSeasonalTheme,
   login,
   teacherSwitchAccounts,
   teacherSwitchLogin,

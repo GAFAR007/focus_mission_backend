@@ -670,7 +670,56 @@ async function confirmPasswordReset({
   });
 }
 
+// WHY: School-scoped User queries and assigned-student checks apply to every
+// read/write. A student may read only their own preference and never change it.
+async function seasonalThemeStudent(actorId, studentId, write = false) {
+  const actor = await User.findOne({ _id: actorId, isArchived: { $ne: true } }).lean();
+  const staff = actor?.role === "management" || (actor?.role === "teacher" &&
+    actor.assignedStudents?.some(id => String(id) === String(studentId)));
+  const own = actor?.role === "student" && String(actor._id) === String(studentId);
+  if (!actor || (!staff && (write || !own))) {
+    const error = createError(403, "Only management or the assigned teacher can change this student's theme.");
+    error.code = "SEASONAL_THEME_FORBIDDEN";
+    throw error;
+  }
+  const student = await User.findOne({ _id: studentId, role: "student", isArchived: { $ne: true } }).lean();
+  if (!student) {
+    const error = createError(404, "Student not found.");
+    error.code = "SEASONAL_THEME_STUDENT_NOT_FOUND";
+    throw error;
+  }
+  return student;
+}
+
+async function getStudentSeasonalTheme(actorId, studentId) {
+  const student = await seasonalThemeStudent(actorId, studentId);
+  return { theme: student.studentSeasonalTheme || "off" };
+}
+
+async function setStudentSeasonalTheme(actorId, studentId, theme) {
+  // WHY: Reject unsupported presentation values even when called outside HTTP.
+  if (!["off", "winter", "kindness", "easter", "christmas", "calm"].includes(theme)) {
+    const error = createError(422, "Choose an available student theme.");
+    error.code = "SEASONAL_THEME_INVALID";
+    throw error;
+  }
+  await seasonalThemeStudent(actorId, studentId, true);
+  const result = await User.updateOne({ _id: studentId, role: "student", isArchived: { $ne: true } }, {
+    $set: { studentSeasonalTheme: theme, seasonalThemeUpdatedBy: actorId, seasonalThemeUpdatedAt: new Date() },
+  }, { runValidators: true });
+  // WHY: An archive between authorization and persistence must not report a save.
+  if (!result.matchedCount) {
+    const error = createError(404, "Student not found.");
+    error.code = "SEASONAL_THEME_STUDENT_NOT_FOUND";
+    throw error;
+  }
+  console.info("[student-theme] Staff preference saved", { theme });
+  return { theme };
+}
+
 module.exports = {
+  getStudentSeasonalTheme,
+  setStudentSeasonalTheme,
   login,
   listTeacherSwitchAccounts,
   loginTeacherFromStudent,

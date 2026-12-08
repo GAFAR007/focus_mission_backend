@@ -75,6 +75,15 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    // WHY: Decoration is an explicit staff-controlled preference, separate from
+    // qualification progress. Existing and new learners start without effects.
+    studentSeasonalTheme: {
+      type: String,
+      enum: ["off", "winter", "kindness", "easter", "christmas", "calm"],
+      default: "off",
+    },
+    seasonalThemeUpdatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+    seasonalThemeUpdatedAt: { type: Date, default: null },
     xpOpeningBalance: { type: Number, default: 0 },
     xpTrackingStartedAt: { type: Date, default: Date.now },
     xp: {

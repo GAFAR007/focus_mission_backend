@@ -10,7 +10,7 @@
  * request handling to auth.controller.
  */
 const express = require("express");
-const { body, query } = require("express-validator");
+const { body, query, param } = require("express-validator");
 
 const accessGateController = require("../controllers/accessGate.controller");
 const authController = require("../controllers/auth.controller");
@@ -103,6 +103,20 @@ router.post("/teacher-switch/login", protect, authorizeSourceRoles("student"), [
 ], authController.teacherSwitchLogin);
 
 router.get("/me", protect, authController.me);
+
+// WHY: Identity establishes school scope before any student preference lookup.
+router.get("/students/:studentId/seasonal-theme", protect,
+  authorizeSourceRoles("student", "teacher", "management"), [
+    param("studentId").isMongoId().withMessage("Valid student id is required."),
+    validateRequest,
+  ], authController.getStudentSeasonalTheme);
+router.patch("/students/:studentId/seasonal-theme", protect,
+  authorizeSourceRoles("teacher", "management"), [
+    param("studentId").isMongoId().withMessage("Valid student id is required."),
+    body("theme").isIn(["off", "winter", "kindness", "easter", "christmas", "calm"])
+      .withMessage("Choose an available student theme."),
+    validateRequest,
+  ], authController.setStudentSeasonalTheme);
 
 router.patch(
   "/me/avatar",
