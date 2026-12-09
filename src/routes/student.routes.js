@@ -15,6 +15,7 @@ const { schoolBoundMiddleware } = require("../middleware/school.middleware");
 const { body, param, query } = require("express-validator");
 
 const studentController = require("../controllers/student.controller");
+const helperController = require('../controllers/learningHelper.controller');
 const {
   authorizeRoles,
   protect,
@@ -28,6 +29,24 @@ const questionEvidenceUpload = multer({
 });
 
 router.use(protect);
+
+// WHY: Helper navigation is bounded, read-only, and always uses the token owner.
+// Unknown keys are rejected so speech cannot become an arbitrary text endpoint.
+const helperNavigation = [
+  authorizeRoles('student'),
+  query('view').optional().isIn(['home', 'subjects', 'today', 'progress', 'subject', 'unit', 'criterion', 'work', 'attempts', 'activity', 'attempt', 'improve', 'learn', 'next']),
+  query('subjectId').optional().isMongoId(),
+  query('unitId').optional().matches(/^(?:[a-f0-9]{24}|unassigned)$/i),
+  query('criterion').optional().matches(/^(?:[PMD]\d+|criterion_[a-f0-9]{24})$/i),
+  query('activityId').optional().isMongoId(),
+  query('resultId').optional().isMongoId(),
+  query('speaker').optional().isIn(['robot', 'santa', 'pip', 'fern', 'snowdrop']),
+  query('offset').optional().isInt({ min: 0, max: 10000 }),
+  query().custom(value => Object.keys(value).every(key => ['view', 'subjectId', 'unitId', 'criterion', 'activityId', 'resultId', 'offset', 'speaker'].includes(key))),
+  validateRequest,
+];
+router.get('/helper', helperNavigation, helperController.getPage);
+router.post('/helper/speech', helperNavigation, body().custom(value => !value || !Object.keys(value).length), validateRequest, helperController.speakPage);
 
 router.get(
   "/dashboard/:studentId",
