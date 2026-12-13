@@ -221,6 +221,7 @@ const standalonePaperSchema = new mongoose.Schema(
         previousStatus: String, sessionId: mongoose.Schema.Types.ObjectId, reason: String }],
       default: [],
     },
+    allowExitAndResume: { type: Boolean, default: false },
     durationMinutes: {
       type: Number,
       min: 0,

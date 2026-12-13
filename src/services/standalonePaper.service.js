@@ -1063,6 +1063,7 @@ function serializeStandalonePaper(paper) {
     sourceFileType: String(paper?.sourceFileType || "").trim(),
     status: String(paper?.status || "draft").trim(),
     targetDate: String(paper?.targetDate || "").trim(),
+    allowExitAndResume: paper?.allowExitAndResume === true,
     durationMinutes: Number(paper?.durationMinutes || 0),
     createdAt: paper?.createdAt || null,
     updatedAt: paper?.updatedAt || null,
@@ -1317,6 +1318,20 @@ async function updateStandalonePaper({
     studentId,
     subjectId,
   });
+
+  // Accommodation updates do not change the paper contents or the sitting.
+  if (Object.hasOwn(payload, "allowExitAndResume")) {
+    if (Object.keys(payload).length !== 1 || typeof payload.allowExitAndResume !== "boolean") {
+      throw createError(400, "Update allowExitAndResume separately as a boolean.");
+    }
+    const updated = await StandalonePaper.findOneAndUpdate(
+      { _id: paperId, teacherId, studentId },
+      { $set: { allowExitAndResume: payload.allowExitAndResume } },
+      { new: true },
+    ).populate("subjectId", "name icon color").populate("unitId", "title unitNumber").lean();
+    if (!updated) throw createError(404, "Standalone paper not found.");
+    return serializeStandalonePaper(updated);
+  }
 
   const nextPaperKind = String(payload.paperKind || existing.paperKind || "").trim()
     ? normalizeStandalonePaperKind(payload.paperKind || existing.paperKind)

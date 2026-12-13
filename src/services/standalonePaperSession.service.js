@@ -315,6 +315,7 @@ function serializeStudentPaper(paper) {
     sourceUnitText: String(paper?.sourceUnitText || "").trim(),
     targetDate: String(paper?.targetDate || "").trim(),
     durationMinutes: Number(paper?.durationMinutes || 0),
+    allowExitAndResume: paper?.allowExitAndResume === true,
     subject,
     items: (Array.isArray(paper?.items) ? paper.items : []).map((item, index) => ({
       imageDataUrl: String(item?.imageDataUrl || ""),
@@ -899,15 +900,23 @@ async function listAvailableStandalonePapersForStudent({
   const papers = await StandalonePaper.find({
     studentId,
     status: "published",
-    $or: [{ targetDate: currentDateKey }, { recoveryDate: { $gt: "", $lte: currentDateKey } }],
+    $or: [{ targetDate: currentDateKey }, { recoveryDate: { $gt: "", $lte: currentDateKey } }, { allowExitAndResume: true }],
   })
     .populate("subjectId", "name icon color")
     .sort({ publishedAt: -1, createdAt: -1 })
     .lean();
 
+  const latestSessionByPaperId = await loadLatestSessionsForPaperIds(
+    papers.map((paper) => String(paper._id || "")),
+  );
   const filtered = papers.filter((paper) => {
+    const previous = latestSessionByPaperId.get(String(paper._id || ""));
+    if (
+      paper.allowExitAndResume === true && previous?.status === "active" &&
+      (!previous.endsAt || new Date(previous.endsAt) > getNow())
+    ) return true;
     if (paper.recoveryDate && paper.recoveryDate <= currentDateKey) return true;
-    if (!timetable) return false;
+    if (paper.targetDate !== currentDateKey || !timetable) return false;
     const sessionType = String(paper?.sessionType || "").trim().toLowerCase();
     const scheduledSubjectId =
       sessionType === "afternoon"
@@ -915,10 +924,6 @@ async function listAvailableStandalonePapersForStudent({
         : timetable.morningSubject?._id || timetable.morningSubject;
     return String(scheduledSubjectId || "") === String(paper?.subjectId?._id || paper?.subjectId || "");
   });
-
-  const latestSessionByPaperId = await loadLatestSessionsForPaperIds(
-    filtered.map((paper) => String(paper._id || "")),
-  );
 
   return filtered.map((paper) =>
     serializeAvailablePaper({
@@ -944,14 +949,17 @@ async function startStandalonePaperSession({
     studentId,
     paperId,
   });
-  await assertStudentCanOpenPublishedPaper({
-    studentId,
-    paper,
-  });
-
   const latestSession = await StandalonePaperSession.findOne({
     paperId,
   }).sort({ createdAt: -1 });
+
+  const mayResumeExisting =
+    paper.status === "published" && paper.allowExitAndResume === true &&
+    latestSession?.status === "active" &&
+    (!latestSession.endsAt || new Date(latestSession.endsAt) > getNow());
+  if (!mayResumeExisting) {
+    await assertStudentCanOpenPublishedPaper({ studentId, paper });
+  }
 
   if (
     latestSession &&
@@ -1198,7 +1206,9 @@ async function recordStandalonePaperIntegrityEvent({
   let actionTaken = "logged";
   let message = "Integrity event logged.";
 
-  if (paperKind === "EXAM") {
+  if (paper.allowExitAndResume === true) {
+    message = "Leaving is allowed for this sitting. Saved work can be resumed.";
+  } else if (paperKind === "EXAM") {
     actionTaken = "locked";
     message = "This exam was locked because the page was left.";
   } else if (Number(session.warningCount || 0) === 0) {
@@ -1346,7 +1356,7 @@ async function getLatestStandalonePaperSessionForTeacher({
     sessionId: latestSession._id,
   });
   await resolveFreshSessionState({ session, paper, beginRecovery: false });
-  return serializeSessionSummary(session);
+  return serializeSessionSummary(session, paper);
 }
 
 async function reinstateStandalonePaper({ teacherId, paperId }) {
@@ -1403,7 +1413,7 @@ async function resetStandalonePaperSession({
   teacherId,
   sessionId,
 }) {
-  const { session } = await loadSessionForTeacher({
+  const { session, paper } = await loadSessionForTeacher({
     teacherId,
     sessionId,
   });
@@ -1417,7 +1427,7 @@ async function resetStandalonePaperSession({
 
   if (String(session.status || "").trim() === "reset_by_teacher") {
     return {
-      session: serializeSessionSummary(session),
+      session: serializeSessionSummary(session, paper),
     };
   }
 
@@ -1426,7 +1436,7 @@ async function resetStandalonePaperSession({
   await session.save();
 
   return {
-    session: serializeSessionSummary(session),
+    session: serializeSessionSummary(session, paper),
   };
 }
 
@@ -1530,7 +1540,7 @@ async function scoreStandalonePaperSession({
   await session.save();
 
   return {
-    session: serializeSessionSummary(session),
+    session: serializeSessionSummary(session, paper),
     resultPackageId: String(session.resultPackageId || "").trim(),
   };
 }
