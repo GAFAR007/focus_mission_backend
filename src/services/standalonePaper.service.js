@@ -1509,6 +1509,56 @@ async function uploadStandalonePaperSourceDraft({
   };
 }
 
+// Atomically add pictures to one reviewed, unpublished teacher draft.
+async function addStandaloneDraftPictures({ teacherId, paperId, payload }) {
+  const expected = payload?.expectedUpdatedAt;
+  const pictures = payload?.pictures;
+  if (typeof expected !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(expected) ||
+      !Number.isFinite(Date.parse(expected)) ||
+      new Date(expected).toISOString() !== expected ||
+      !Array.isArray(pictures) || pictures.length < 1 || pictures.length > 60) {
+    throw createError(400, "A valid draft revision and 1–60 pictures are required.");
+  }
+  const paper = await loadStandalonePaperForTeacher({ teacherId, paperId });
+  const conflict = () => createError(409, "The draft changed or is no longer eligible. Refresh the preview.");
+  if (paper.status !== "draft" || paper.publishedAt != null ||
+      paper.updatedAt?.toISOString?.() !== expected) throw conflict();
+
+  const filter = { _id: paper._id, teacherId, status: "draft", publishedAt: null,
+    updatedAt: new Date(expected) };
+  const now = new Date(Math.max(Date.now(), Date.parse(expected) + 1));
+  const changes = { updatedAt: now };
+  const seen = new Set();
+  let total = paper.items.reduce((sum, item) => sum + String(item.imageDataUrl || "").length, 0);
+  for (const picture of pictures) {
+    const index = picture?.itemIndex;
+    if (!Number.isInteger(index) || index < 0 || index >= paper.items.length || seen.has(index)) {
+      throw createError(400, "Each picture must identify one unique, existing question.");
+    }
+    seen.add(index);
+    const previous = paper.items[index];
+    if (previous.imageDataUrl || previous.imageDescription) throw conflict();
+    const image = normalizeQuestionImage(picture);
+    if (!image.imageDataUrl) throw createError(400, "Each entry must include a picture.");
+    total += image.imageDataUrl.length;
+    const path = "items." + index + ".";
+    // Keep an independent atomic emptiness check as well as the draft revision check.
+    filter[path + "imageDataUrl"] = { $in: ["", null] };
+    filter[path + "imageDescription"] = { $in: ["", null] };
+    changes[path + "imageDataUrl"] = image.imageDataUrl;
+    changes[path + "imageDescription"] = image.imageDescription;
+    changes[path + "imageUpdatedAt"] = now;
+    changes[path + "imageUpdatedBy"] = teacherId;
+  }
+  if (total > 8 * 1024 * 1024) throw createError(400, "Pictures in one paper exceed the encoded limit.");
+  const updated = await StandalonePaper.findOneAndUpdate(filter, { $set: changes },
+    { new: true, runValidators: true, timestamps: false })
+    .populate("subjectId", "name icon color").populate("unitId", "title unitNumber").lean();
+  if (!updated) throw conflict();
+  return serializeStandalonePaper(updated);
+}
+
 async function updateStandalonePaperImage({ teacherId, paperId, itemIndex, payload }) {
   const paper = await loadStandalonePaperForTeacher({ teacherId, paperId });
   const index = Number(itemIndex);
@@ -1539,6 +1589,7 @@ module.exports = {
   listStandalonePaperUnits,
   assignStandalonePaperUnit,
   normalizeQuestionImage,
+  addStandaloneDraftPictures,
   updateStandalonePaperImage,
   listStandalonePapers,
   createStandalonePaper,

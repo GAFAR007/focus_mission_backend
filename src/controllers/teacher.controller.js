@@ -593,6 +593,15 @@ async function updateStandalonePaper(req, res, next) {
   }
 }
 
+async function addStandaloneDraftPictures(req, res, next) {
+  try {
+    const paper = await standalonePaperService.addStandaloneDraftPictures({
+      teacherId: req.user.id, paperId: req.params.paperId, payload: req.body,
+    });
+    res.json({ paper });
+  } catch (error) { next(error); }
+}
+
 async function updateStandalonePaperImage(req, res, next) {
   try {
     const paper = await standalonePaperService.updateStandalonePaperImage({
@@ -1219,6 +1228,7 @@ module.exports = {
   assignStandalonePaperUnit,
   createStandalonePaper,
   updateStandalonePaper,
+  addStandaloneDraftPictures,
   updateStandalonePaperImage,
   deleteStandalonePaper,
   uploadStandalonePaperSourceDraft,

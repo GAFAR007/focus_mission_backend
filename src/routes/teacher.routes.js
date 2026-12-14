@@ -1223,6 +1223,13 @@ router.post(
   teacherController.uploadStandalonePaperSourceDraft,
 );
 
+// Separate endpoint: older releases fail closed instead of ignoring the guard.
+router.patch(
+  "/standalone-papers/:paperId/draft-image-batch",
+  [param("paperId").isMongoId(), validateRequest],
+  teacherController.addStandaloneDraftPictures,
+);
+
 // WHY: Existing teacher middleware and school scope protect picture edits too.
 router.patch(
   "/standalone-papers/:paperId/items/:itemIndex/image",
