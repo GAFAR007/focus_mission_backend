@@ -509,7 +509,8 @@ function buildQuestionEvidenceRows({
   paper,
   session,
 }) {
-  const items = Array.isArray(paper?.items) ? paper.items : [];
+  const original = session.paperSnapshot || paper;
+  const items = Array.isArray(original?.items) ? original.items : [];
   const responseByIndex = new Map();
   for (const response of Array.isArray(session?.responses) ? session.responses : []) {
     responseByIndex.set(Number(response?.itemIndex || 0), response);
@@ -547,6 +548,8 @@ function buildQuestionEvidenceRows({
       finalScorePercentSum += itemScorePercent;
       questions.push({
         itemType,
+        imageDataUrl: item.imageDataUrl || "",
+        imageDescription: item.imageDescription || "",
         questionText: String(item?.prompt || "").trim(),
         learnFirst: String(item?.learningText || "").trim(),
         explanation: String(item?.explanation || "").trim(),
@@ -591,6 +594,8 @@ function buildQuestionEvidenceRows({
       finalScorePercentSum += itemScorePercent;
       questions.push({
         itemType,
+        imageDataUrl: item.imageDataUrl || "",
+        imageDescription: item.imageDescription || "",
         questionText: String(item?.prompt || "").trim(),
         learnFirst: String(item?.learningText || "").trim(),
         explanation: String(item?.explanation || "").trim(),
@@ -622,6 +627,8 @@ function buildQuestionEvidenceRows({
     finalScorePercentSum += itemScorePercent;
     questions.push({
       itemType,
+      imageDataUrl: item.imageDataUrl || "",
+      imageDescription: item.imageDescription || "",
       questionText: String(item?.prompt || "").trim(),
       learnFirst: String(item?.learningText || "").trim(),
       explanation: String(item?.explanation || "").trim(),
@@ -985,6 +992,7 @@ async function startStandalonePaperSession({
       ? new Date(now.getTime() + durationMinutes * 60 * 1000)
       : null;
   const session = await StandalonePaperSession.create({
+    paperSnapshot: JSON.parse(JSON.stringify(paper)),
     paperId: paper._id,
     teacherId: paper.teacherId,
     studentId: paper.studentId,
@@ -1335,28 +1343,10 @@ async function unpublishStandalonePaper({
   };
 }
 
-async function getLatestStandalonePaperSessionForTeacher({
-  teacherId,
-  paperId,
-}) {
-  await assertTeacherOwnsPaper({
-    teacherId,
-    paperId,
-  });
-  const latestSession = await StandalonePaperSession.findOne({
-    paperId,
-  }).sort({ createdAt: -1 });
-
-  if (!latestSession) {
-    return null;
-  }
-
-  const { session, paper } = await loadSessionForTeacher({
-    teacherId,
-    sessionId: latestSession._id,
-  });
-  await resolveFreshSessionState({ session, paper, beginRecovery: false });
-  return serializeSessionSummary(session, paper);
+async function getLatestStandalonePaperSessionForTeacher({ teacherId, paperId }) {
+  const { loadDelivery } = require('./standalonePaperResult.service');
+  const { session, paper } = await loadDelivery({ teacherId, paperId });
+  return session ? serializeSessionSummary(session, session.paperSnapshot || paper) : null;
 }
 
 async function reinstateStandalonePaper({ teacherId, paperId }) {

@@ -663,6 +663,25 @@ async function unpublishStandalonePaper(req, res, next) {
   }
 }
 
+async function downloadStandaloneBlankWorksheet(req, res, next) {
+  return downloadStandalonePaperResult(req, res, next, true, true);
+}
+
+async function downloadStandalonePaperProgress(req, res, next) {
+  return downloadStandalonePaperResult(req, res, next, true);
+}
+
+async function downloadStandalonePaperResult(req, res, next, progress = false, blank = false) {
+  try {
+    const { bytes, filename } = await require('../services/standalonePaperResult.service').exportResult({
+      teacherId: req.user.id, paperId: req.params.paperId,
+      studentId: req.params.studentId, sessionId: req.params.sessionId, progress, blank,
+    });
+    res.set('Cache-Control', 'private, no-store');
+    res.type('application/pdf').attachment(filename).send(bytes);
+  } catch (error) { next(error); }
+}
+
 async function getLatestStandalonePaperSession(req, res, next) {
   try {
     const session = await standalonePaperSessionService.getLatestStandalonePaperSessionForTeacher({
@@ -1234,6 +1253,9 @@ module.exports = {
   uploadStandalonePaperSourceDraft,
   publishStandalonePaper,
   unpublishStandalonePaper,
+  downloadStandaloneBlankWorksheet,
+  downloadStandalonePaperProgress,
+  downloadStandalonePaperResult,
   getLatestStandalonePaperSession,
   reinstateStandalonePaper,
   resetStandalonePaperSession,

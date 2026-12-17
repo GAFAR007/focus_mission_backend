@@ -31,7 +31,7 @@ test('teacher reinstatement preserves answers, date access, ownership and result
   const subject = new mongoose.Types.ObjectId();
   try {
     await User.collection.insertMany([
-      { _id: teacher, schoolId: school, role: 'teacher', name: 'Synthetic Teacher', email: 'teacher@fixture.invalid' },
+      { _id: teacher, schoolId: school, role: 'teacher', assignedStudents: [student], name: 'Synthetic Teacher', email: 'teacher@fixture.invalid' },
       { _id: student, schoolId: school, role: 'student', name: 'Synthetic Student', email: 'student@fixture.invalid' },
     ]);
     await Subject.collection.insertOne({ _id: subject, schoolId: school, name: 'Synthetic Business' });

@@ -1389,6 +1389,21 @@ router.post(
   teacherController.unpublishStandalonePaper,
 );
 
+router.get('/standalone-papers/:paperId/students/:studentId/blank-worksheet.pdf',
+  [param('paperId').isMongoId(), param('studentId').isMongoId(), validateRequest],
+  teacherController.downloadStandaloneBlankWorksheet,
+);
+
+router.get('/standalone-papers/:paperId/students/:studentId/attempts/:sessionId/progress.pdf',
+  [param('paperId').isMongoId(), param('studentId').isMongoId(), param('sessionId').isMongoId(), validateRequest],
+  teacherController.downloadStandalonePaperProgress,
+);
+
+router.get('/standalone-papers/:paperId/students/:studentId/attempts/:sessionId/result.pdf',
+  [param('paperId').isMongoId(), param('studentId').isMongoId(), param('sessionId').isMongoId(), validateRequest],
+  teacherController.downloadStandalonePaperResult,
+);
+
 router.get(
   "/standalone-papers/:paperId/session",
   [

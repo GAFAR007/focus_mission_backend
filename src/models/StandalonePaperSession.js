@@ -105,6 +105,8 @@ const standalonePaperResponseSchema = new mongoose.Schema(
 
 const standalonePaperSessionSchema = new mongoose.Schema(
   {
+    // WHY: Preserve original questions and pictures independently of editable drafts.
+    paperSnapshot: { type: mongoose.Schema.Types.Mixed, default: null },
     paperId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "StandalonePaper",
