@@ -11,6 +11,7 @@ const StandalonePaper = require('../models/StandalonePaper');
 const StandalonePaperSession = require('../models/StandalonePaperSession');
 const Timetable = require('../models/Timetable');
 const certification = require('./subjectCertification.service');
+const {isAssessmentQuestionCount, calculateCompletionPercentage, clampNumber} = require('../utils/xpPolicy');
 const id = x => String(x?._id || x || '');
 const codeOf = x => String(x?.title || '').match(/^([PMD]\d+)(?=$|[\s:–—-])/i)?.[1].toUpperCase() || '';
 function fail(statusCode, message) { return Object.assign(new Error(message), { statusCode }); }
@@ -56,7 +57,17 @@ function savedUnitResults({units, criteria, progress, missions, results, papers,
       return unit.key !== 'unassigned' && m && !m.isArchived && !m.evidenceCurrentExcluded && !m.manualResultOnly &&
         id(m.latestResultPackageId) === id(r) && ['THEORY','ESSAY_BUILDER'].includes(r.missionType);
     });
-    return {id:unit.key, title:unit.title, unitNumber:unit.unitNumber || null,
+    // Same assessment definition as the existing student subject report,
+    // restricted to this exact unit. No subject-wide award is inferred.
+    const assessments = scopedMissions.filter(m => !m.manualResultOnly && isAssessmentQuestionCount(Array.isArray(m.questions) ? m.questions.length : 0));
+    const completed = assessments.filter(m => Number(m.latestScoreTotal || 0) > 0);
+    const assessmentProgress = assessments.length ? {
+      totalAssessments: assessments.length,
+      completedAssessments: completed.length,
+      averageScore: completed.length ? Math.round(completed.reduce((sum,m) => sum + clampNumber(m.latestScorePercent,0,100),0) / completed.length) : 0,
+      completionPercentage: calculateCompletionPercentage({completedCount:completed.length,totalCount:assessments.length}),
+    } : null;
+    return {id:unit.key, title:unit.title, unitNumber:unit.unitNumber || null, assessmentProgress,
       criteria:statuses, resultIds:scopedResults.map(id),
       powerpointResultIds:currentPowerpointResults.map(id)};
   });

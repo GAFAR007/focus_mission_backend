@@ -186,7 +186,7 @@ test('authenticated export isolates assigned students, subjects, schools and uni
             const questions = Array.from({length:count}, (_,index) => ({prompt:`${label} question ${index+1}`,options:['A','B','C','D'],correctIndex:0}));
             const objective = await Mission.create({studentId:student._id,subjectId:subject._id,unitId:unit._id,createdBy:teacher._id,title:label,sessionType:'morning',status:'published',taskCodes:['P1'],taskFocusAssignedAt:new Date(),draftFormat:'QUESTIONS',questions,assessmentSequenceByTaskCode:sequence?{P1:sequence}:{}});
             const objectiveResult = await ResultPackage.create({studentId:student._id,subjectId:subject._id,teacherId:teacher._id,missionId:objective._id,missionType:'QUESTIONS',meta:{studentName:student.name,studentId:String(student._id),missionTitle:label,subject:'Business',taskCodes:['P1'],submitTime:new Date(),score:{correct:count,total:count,percent:100}},evidence:{questions:questions.map(q=>({questionText:q.prompt,options:q.options,selectedIndex:0,correctIndex:0,isCorrect:true}))}});
-            await Mission.updateOne({_id:objective._id},{latestResultPackageId:objectiveResult._id});
+            await Mission.updateOne({_id:objective._id},{latestResultPackageId:objectiveResult._id,latestScoreTotal:count,latestScorePercent:100});
           }
         }
         if (number === 12) {
@@ -334,6 +334,8 @@ test('authenticated export isolates assigned students, subjects, schools and uni
       const {units}=await index.json();
       assert.deepEqual(units.find(u=>u.unitNumber===11).criteria.map(c=>c.code),['P1','P2','P3','P4','P5','P6','P7','M1','M2','M3','D1','D2']);
       assert.deepEqual(units.find(u=>u.unitNumber===12).criteria.map(c=>c.code),['P1']);
+      assert.deepEqual(units.find(u=>u.unitNumber===11).assessmentProgress,{totalAssessments:2,completedAssessments:2,averageScore:100,completionPercentage:100});
+      assert.equal(units.find(u=>u.unitNumber===12).assessmentProgress,null);
       assert.ok(units.find(u=>u.unitNumber===11).resultIds.includes(String(eleven.latestResultPackageId)));
       assert.ok(!units.find(u=>u.unitNumber===11).resultIds.includes(String(twelve.latestResultPackageId)));
       for(const [mission,expected,excluded] of [[eleven,'Exact Unit 11 student answer.','Exact Unit 12 student answer.'],[twelve,'Original theory answer 1','Exact Unit 11 student answer.']]){
