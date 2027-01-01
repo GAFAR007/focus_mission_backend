@@ -17,7 +17,11 @@ const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCA
 const image = {imageDataUrl:png,imageDescription:'Code reference'};
 test('legacy and current essay shapes validate images without discarding scaffolding', () => {
   for (const draft of [{sentences:[{id:'s1',...image}]},{builder:{sentences:[{id:'s1',...image}]}}]) {
-    assert.deepEqual(normalizeMissionPictures(draft),draft);
+    const expected = JSON.parse(JSON.stringify(draft));
+    (expected.sentences || expected.builder.sentences)[0].allowStudentUpload = false;
+    assert.deepEqual(normalizeMissionPictures(draft),expected);
+    (expected.sentences || expected.builder.sentences)[0].allowStudentUpload = true;
+    assert.deepEqual(normalizeMissionPictures(expected),expected);
   }
   assert.throws(()=>normalizeMissionPictures({sentences:[{...image,imageDataUrl:'https://external.test/pic'}]}));
   assert.throws(()=>normalizeMissionPictures({builder:{sentences:[{...image,imageDescription:''}]}}));

@@ -15,6 +15,8 @@ const test = require("node:test");
 const Mission = require("../src/models/Mission");
 const Timetable = require("../src/models/Timetable");
 const User = require("../src/models/User");
+const Unit = require("../src/models/Unit");
+const ResultPackage = require("../src/models/ResultPackage");
 const subjectCertificationService = require(
   "../src/services/subjectCertification.service",
 );
@@ -109,6 +111,8 @@ test("legacy null Task Focus mission still serializes safely", () => {
 test("pathway query is read-only and scoped to learner, subject, and marker", async () => {
   const originals = {
     missionFind: Mission.find,
+    unitFind: Unit.find,
+    resultFind: ResultPackage.find,
     timetableFind: Timetable.find,
     userFindOne: User.findOne,
     certification:
@@ -138,6 +142,8 @@ test("pathway query is read-only and scoped to learner, subject, and marker", as
       afternoonTeacherId: "other-teacher",
     },
   ]);
+  Unit.find = () => queryReturning([]);
+  ResultPackage.find = () => queryReturning([]);
   Mission.find = (filter) => {
     missionFilter = filter;
     return queryReturning([
@@ -189,6 +195,8 @@ test("pathway query is read-only and scoped to learner, subject, and marker", as
     });
   } finally {
     Mission.find = originals.missionFind;
+    Unit.find = originals.unitFind;
+    ResultPackage.find = originals.resultFind;
     Timetable.find = originals.timetableFind;
     User.findOne = originals.userFindOne;
     subjectCertificationService.getStudentCertificationSummaries =

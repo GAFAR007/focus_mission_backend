@@ -235,8 +235,19 @@ function serializeIntegrityEvents(events) {
 // the original snapshot, even if a teacher later edits the source draft.
 function sittingPaper(session,paper) {
   const original = session?.paperSnapshot;
-  return original ? {...original, subjectId:paper?.subjectId || original.subjectId,
-    allowExitAndResume:paper?.allowExitAndResume === true} : paper;
+  if (!original) return paper;
+  const mode = original.paperMode || 'legacy';
+  // WHY: Existing legacy papers permit teacher image-only corrections on resume.
+  // Preserve those corrections without changing saved choices/keys, while new
+  // Practice/Formal sittings retain their frozen stimulus and shuffled content.
+  const items = mode === 'legacy' ? (original.items || []).map((item, index) => {
+    const live = paper?.items?.[index];
+    if (!live || live.itemType !== item.itemType || live.prompt !== item.prompt ||
+        !live.imageUpdatedAt) return item;
+    return {...item, imageDataUrl: live.imageDataUrl || '', imageDescription: live.imageDescription || ''};
+  }) : original.items;
+  return {...original, items, subjectId:paper?.subjectId || original.subjectId,
+    allowExitAndResume:paper?.allowExitAndResume === true};
 }
 function buildPaperSnapshot(paper, randomInt = require("node:crypto").randomInt) {
   const copy = JSON.parse(JSON.stringify(paper));
