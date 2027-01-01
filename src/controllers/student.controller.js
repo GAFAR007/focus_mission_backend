@@ -51,6 +51,18 @@ async function getSubjectReport(req, res, next) {
   }
 }
 
+async function getImprovementDraft(req,res,next) {
+  try {
+    res.setHeader('Cache-Control','private, no-store');
+    res.json(await require('../services/studentImprovement.service').getDraft({studentId:req.user.id,resultPackageId:req.params.resultPackageId}));
+  } catch (error) { next(error); }
+}
+async function saveImprovementDraft(req,res,next) {
+  try {
+    res.setHeader('Cache-Control','private, no-store');
+    res.json(await require('../services/studentImprovement.service').saveDraft({studentId:req.user.id,resultPackageId:req.params.resultPackageId,answers:req.body.answers}));
+  } catch (error) { next(error); }
+}
 async function getOwnUnitResults(req,res,next) {
   try {
     res.setHeader('Cache-Control','private, no-store');
@@ -348,6 +360,8 @@ async function removeQuestionReference(req, res, next) {
 }
 
 module.exports = {
+  getImprovementDraft,
+  saveImprovementDraft,
   getOwnUnitResults,
   exportOwnUnitPowerpoint,
   exportOwnStudentPowerpoint,

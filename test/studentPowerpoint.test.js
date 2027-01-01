@@ -353,6 +353,33 @@ test('authenticated export isolates assigned students, subjects, schools and uni
       }
       assert.deepEqual(await scoped(async()=>({users:await User.find().lean(),missions:await Mission.find().lean(),results:await ResultPackage.find().lean()})),before);
     });
+    await t.test('private improvement saves are self-only and never change result or presentation',async()=>{
+      const mission=await scoped(()=>Mission.findOne({title:'Unit 12 theory'}).lean());
+      const resultId=mission.latestResultPackageId;
+      const url=`http://127.0.0.1:${server.address().port}/api/student/results/${resultId}/improvement-draft`;
+      const req=(user,answers)=>fetch(url,{method:answers===undefined?'GET':'PUT',headers:{...(user?{Authorization:`Bearer ${jwt.sign({sub:String(user._id),role:user.role},process.env.JWT_SECRET||'development-secret')}`}:{}),'Content-Type':'application/json'},...(answers===undefined?{}:{body:JSON.stringify({answers})})});
+      const original=await scoped(()=>ResultPackage.findById(resultId).lean());
+      assert.equal((await req(f.student)).status,200);
+      const saved=await req(f.student,[{index:0,text:'My separate improved practice answer.'}]);
+      assert.equal(saved.status,200,await saved.clone().text());
+      assert.deepEqual((await(await req(f.student)).json()).answers,[{index:0,text:'My separate improved practice answer.'}]);
+      assert.equal((await req(f.student,[{index:99,text:'invalid'}])).status,422);
+      for(const [user,status] of [[null,401],[f.other,403],[foreignStudent,404],[f.teacher,403]]){
+        assert.equal((await req(user)).status,status);
+        assert.equal((await req(user,[{index:0,text:'unauthorized'}])).status,status);
+      }
+      const response=await fetch(`http://127.0.0.1:${server.address().port}/api/student/subjects/${mission.subjectId}/units/${mission.unitId}/student-copy.pptx`,{headers:{Authorization:`Bearer ${jwt.sign({sub:String(f.student._id),role:'student'},process.env.JWT_SECRET||'development-secret')}`}});
+      assert.equal(response.status,200);
+      const zip=await JSZip.loadAsync(Buffer.from(await response.arrayBuffer()));
+      const xml=(await Promise.all(Object.keys(zip.files).filter(name=>/^ppt\/slides\/slide\d+\.xml$/.test(name)).map(name=>zip.file(name).async('string')))).join('');
+      assert.match(xml,/Original theory answer 1/);
+      assert.doesNotMatch(xml,/My separate improved practice answer/);
+      assert.deepEqual(await scoped(()=>ResultPackage.findById(resultId).lean()),original);
+      assert.deepEqual(await scoped(async()=>({users:await User.find().lean(),missions:await Mission.find().lean(),results:await ResultPackage.find().lean()})),before);
+      // Save blank clears only the private draft text.
+      assert.equal((await req(f.student,[])).status,200);
+      assert.deepEqual((await(await req(f.student)).json()).answers,[]);
+    });
     await t.test('pending redo exports a status PDF and excludes older answers and uploads',async()=>{
       await scoped(async()=>{
         const old=await Mission.findOne({draftFormat:'THEORY'}).lean();

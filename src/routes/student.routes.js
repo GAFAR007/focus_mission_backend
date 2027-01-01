@@ -87,6 +87,15 @@ router.get('/subjects/:subjectId/units/:unitId/student-copy.pptx', [
   authorizeRoles('student'), param('subjectId').isMongoId(), param('unitId').isMongoId(), validateRequest,
 ], studentController.exportOwnUnitPowerpoint);
 
+// Revision drafts are private to the authenticated owner of the saved result.
+router.get('/results/:resultPackageId/improvement-draft', [
+  authorizeRoles('student'), param('resultPackageId').isMongoId(), validateRequest,
+], studentController.getImprovementDraft);
+router.put('/results/:resultPackageId/improvement-draft', [
+  authorizeRoles('student'), param('resultPackageId').isMongoId(),
+  body('answers').isArray({max:100}), body().custom(value => Object.keys(value||{}).every(key=>key==='answers')), validateRequest,
+], studentController.saveImprovementDraft);
+
 // WHY: Student copies are authorized against the logged-in result owner.
 router.get('/results/:resultPackageId/student-copy.pptx', [
   authorizeRoles('student'), param('resultPackageId').isMongoId(), validateRequest,
