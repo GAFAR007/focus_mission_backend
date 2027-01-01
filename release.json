@@ -1,8 +1,8 @@
 {
-  "version": "2.40.0",
-  "releasedAt": "2027-01-01T18:23:36.707Z",
+  "version": "2.40.1",
+  "releasedAt": "2027-01-01T18:32:20.957Z",
   "source": {
-    "commit": "e40bf8e9796b20230d9b1055ac6ee847f41e3162",
+    "commit": "aad0be5fa0bc7c53ef70cabeb0497a49a40cc85f",
     "digest": "f41595b1edccf90642222937a2c4eeeeab7a38c1fd32f671f157e129927cbb65",
     "files": {
       ".env.example": "44a1288678e1d796268723e62698599dac225d783bedca7fc1c9402ac2f2eb69",
@@ -195,9 +195,9 @@
   },
   "validation": {
     "status": "passed",
-    "checkedAt": "2027-01-01T18:30:07.983Z",
+    "checkedAt": "2027-01-01T18:38:17.820Z",
     "backendTests": 357,
-    "flutterTests": 650,
+    "flutterTests": 651,
     "analysis": "passed",
     "build": "passed",
     "backendSyntax": "passed",
