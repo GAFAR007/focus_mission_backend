@@ -1,9 +1,9 @@
 {
-  "version": "2.39.0",
-  "releasedAt": "2027-01-01T16:20:14.672Z",
+  "version": "2.39.1",
+  "releasedAt": "2027-01-01T17:33:48.838Z",
   "source": {
-    "commit": "1bde2b3330438d9f77ec69fbd463be63e9e1c98c",
-    "digest": "8b91412e4a5ce1ee2c599b4ef04e4df5c8febdbfd6958e8bc833837ec61894ef",
+    "commit": "89a264649cfbff74b67c24910081a28c1a279eb0",
+    "digest": "b4a6fc1d44049306824475ae0e5049afeb959127ff381fbf2ec7de6cca24dd0c",
     "files": {
       ".env.example": "44a1288678e1d796268723e62698599dac225d783bedca7fc1c9402ac2f2eb69",
       ".gitignore": "d97f68d33e0161c095cbb3a4db60e3401b0b3e987c9f4450a784c23b1d2d5ddb",
@@ -82,7 +82,7 @@
       "src/routes/teacher.routes.js": "1fb8ea2615b6c4763b71050a249c5d73718fc1020805fe16198691b962fc23ee",
       "src/routes/xpJourney.routes.js": "df98a5fee44e7373e1bcfcc757eae37456a9390a04bb823c36128db18b2fe588",
       "src/services/accessGate.service.js": "c497b08cc4ce4d1dee64689d4c20025eca5440ce914e8c96fad1af775ae60b23",
-      "src/services/auth.service.js": "8bc4c8470e3bb534284ee8c30f96ab87bc69b75f013905dda74c0e0c979effe3",
+      "src/services/auth.service.js": "9884c5a71b3792be6f7658083639e744245b777f214df89aacb380793efb31ca",
       "src/services/criterionProgress.service.js": "5c9166d01562faf751f7c5e1c9b858ab840f1b54368463f29a3dbe2de00f8b89",
       "src/services/criterionReport.service.js": "9bb2108bc428286e92f1f7912484aaffc5d5d24435337d48f0b071f7d2544220",
       "src/services/essayContext.service.js": "e02ebaa68b764c1ce83c05ae1e0654c077e330a0c5a1f4574562e3048ae1b97e",
@@ -159,6 +159,7 @@
       "test/questionEvidence.test.js": "f55cc9bc3e9dad924d223756b18ce4df0dfcd925f25f981d04c769c82a5927f1",
       "test/questionEvidenceMultiple.integration.test.js": "4aafe168998f3fb79ec976a9a74fcbdd035bd743ef3a7e53d7165a07db208a0d",
       "test/questionReference.test.js": "b172330dd687a37df15a85615b35d9965bd593911e136c74737bfffd5a767fed",
+      "test/quickFillAvatar.integration.test.js": "526f41b5769b7b60267f8f387c92e9214239d5c3f6987a1b1b3bcf4b18121e7d",
       "test/releaseGuard.test.js": "28434cef95139e85d0f44b6766fe68ed855e2f5b159d60437ba14d8971e75837",
       "test/reportUnitNavigation.test.js": "c58c77f834ffd67dfd6a1c63b925e8b847bc9e026c6e00988065de7b4ce02064",
       "test/resultEvidenceAction.test.js": "dfb9842def873d8c89254584a78c7d410badf7c28c84975bfb94c5041a3746a6",
@@ -192,9 +193,9 @@
   },
   "validation": {
     "status": "passed",
-    "checkedAt": "2027-01-01T16:25:45.453Z",
-    "backendTests": 352,
-    "flutterTests": 630,
+    "checkedAt": "2027-01-01T17:39:27.760Z",
+    "backendTests": 353,
+    "flutterTests": 631,
     "analysis": "passed",
     "build": "passed",
     "backendSyntax": "passed",
