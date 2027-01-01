@@ -135,6 +135,12 @@ router.get(
 );
 
 router.get(
+  "/missions/:missionId/learning-context",
+  [authorizeRoles("student"), param("missionId").isMongoId(), validateRequest],
+  studentController.getMissionLearningContext,
+);
+
+router.get(
   "/missions/:missionId/work-draft",
   [
     authorizeRoles("student"),
@@ -177,9 +183,14 @@ router.put(
       .optional()
       .isString()
       .withMessage("finalEssayText must be text."),
+    body("objectiveAttempt").optional().isObject().withMessage("objectiveAttempt must be an object."),
+    body("objectiveAttempt.attemptId").optional().isString().isLength({min:1,max:120}).withMessage("attemptId must be text."),
+    body("objectiveAttempt.responses").optional().isArray({max:60}).withMessage("Objective responses must include up to 60 entries."),
+    body("objectiveAttempt.revision").optional().isInt({min:1,max:2147483647}).withMessage("Revision must be a positive integer."),
+    body("objectiveAttempt.currentQuestionIndex").optional().isInt({min:0,max:60}).withMessage("currentQuestionIndex must be between 0 and 60."),
     body().custom((value) => {
-      if (value?.theoryResponses === undefined && value?.essayBuilder === undefined) {
-        throw new Error("Theory or Essay Builder draft work is required.");
+      if (value?.theoryResponses === undefined && value?.essayBuilder === undefined && value?.objectiveAttempt === undefined) {
+        throw new Error("Objective, Theory or Essay Builder draft work is required.");
       }
       return true;
     }),
@@ -399,6 +410,7 @@ router.post(
       .optional()
       .isObject()
       .withMessage("resultEvidence must be an object."),
+    body("resultEvidence.clientAttemptId").optional().isString().isLength({min:1,max:120}).withMessage("clientAttemptId must be text."),
     body("resultEvidence.questionResponses")
       .optional()
       .isArray({ max: 60 })

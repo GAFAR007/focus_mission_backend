@@ -126,6 +126,8 @@ function serializeMission(mission) {
       : mission.startedAt ? "in_progress" : mission.redoOfMissionId ? "redo_requested" : "available",
     completedAt: mission.completedAt ? new Date(mission.completedAt).toISOString() : null,
     title: missionName(mission),
+    unitId: String(mission.unitId?._id || mission.unitId || ""),
+    learningObjective: String(mission.learningObjective || "").trim(),
     namingDraftFormat: mission.draftFormat || "",
     teacherNote: mission.teacherNote || "",
     sourceUnitText: mission.sourceUnitText || "",

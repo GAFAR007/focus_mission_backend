@@ -27,7 +27,7 @@ const questionEvidenceFileSchema = new mongoose.Schema(
     },
     detectedType: {
       type: String,
-      enum: ["pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx"],
+      enum: ["pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "png", "jpeg"],
       required: true,
       index: true,
     },
@@ -173,22 +173,11 @@ questionEvidenceFileSchema.index({
   createdAt: 1,
 });
 
+// Multiple independent files may belong to the same question. For deployment,
+ // explicitly remove the two old single-file unique indexes after backup/preflight.
 questionEvidenceFileSchema.index(
-  { missionId: 1, questionId: 1 },
-  {
-    unique: true,
-    partialFilterExpression: { status: "draft" },
-    name: "one_draft_question_evidence",
-  },
-);
-
-questionEvidenceFileSchema.index(
-  { missionId: 1, questionId: 1 },
-  {
-    unique: true,
-    partialFilterExpression: { status: "submitted" },
-    name: "one_submitted_question_evidence",
-  },
+  { missionId: 1, questionId: 1, status: 1, uploadedBy: 1 },
+  { name: "question_evidence_file_scope" },
 );
 
 require("../utils/schoolScope").schoolScopedSchema(questionEvidenceFileSchema);

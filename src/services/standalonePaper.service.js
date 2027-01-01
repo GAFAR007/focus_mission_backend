@@ -15,6 +15,7 @@ const { normalizeQuestionImage } = require("./questionImage.service");
 const Subject = require("../models/Subject");
 const mongoose = require("mongoose");
 const Unit = require("../models/Unit");
+const {resolveReportUnit} = require("./criterionReport.service");
 const StandalonePaperSession = require("../models/StandalonePaperSession");
 const StandalonePaper = require("../models/StandalonePaper");
 const User = require("../models/User");
@@ -71,6 +72,16 @@ function normalizeImportedTextBlock(value) {
     .replace(/\n{3,}/g, "\n\n")
     .replace(/[ \t]{2,}/g, " ")
     .trim();
+}
+
+function normalizePaperModeSettings(payload, existing = {}) {
+  const paperMode = String(payload.paperMode ?? existing.paperMode ?? "legacy").trim().toLowerCase();
+  if (!["legacy","practice","formal"].includes(paperMode)) throw createError(400,"Choose Practice or Formal mode.");
+  for (const key of ["shuffleQuestions","shuffleOptions"]) {
+    if (payload[key] !== undefined && typeof payload[key] !== "boolean") throw createError(400,key+" must be boolean.");
+  }
+  return {paperMode,shuffleQuestions:payload.shuffleQuestions ?? existing.shuffleQuestions ?? false,
+    shuffleOptions:payload.shuffleOptions ?? existing.shuffleOptions ?? false};
 }
 
 function normalizeStandalonePaperKind(value, { required = true } = {}) {
@@ -1051,6 +1062,9 @@ function serializeStandalonePaper(paper) {
     studentId: String(paper?.studentId || "").trim(),
     unitId: String(paper?.unitId?._id || paper?.unitId || ""),
     unit,
+    taskCodes: paper?.taskCodes || [],
+    learningObjective: String(paper?.learningObjective || ""),
+    ...normalizePaperModeSettings({},paper),
     paperKind: normalizeStandalonePaperKind(paper?.paperKind, { required: false }),
     sessionType: normalizeStandalonePaperSessionType(paper?.sessionType, {
       required: false,
@@ -1117,8 +1131,8 @@ async function listStandalonePaperUnits({ teacherId, studentId, subjectId }) {
   // WHY: Subject -> Unit is the existing qualification curriculum. Never infer
   // a unit number from filenames or create units while browsing assessments.
   const units = await Unit.find(standalonePaperUnitFilter(subjectId)).sort({ unitNumber: 1, baseOrder: 1, title: 1 }).lean();
-  return units.map(unit => ({ id: String(unit._id), title: unit.title,
-    unitNumber: unit.unitNumber || null, criteria: [] }));
+  return Promise.all(units.map(async unit => ({ id: String(unit._id), title: unit.title,
+    unitNumber: unit.unitNumber || null, criteria: (await resolveReportUnit(subjectId,unit._id,null,{teacherId,studentId})).criteria })));
 }
 
 async function reusableSubjectIds({ teacherId, studentId }) {
@@ -1184,7 +1198,7 @@ async function reuseStandalonePaper({ teacherId, paperId, studentId, expectedUpd
   // WHY: Only authored content is copied. Draft status and an unset lesson date
   // require teacher review; publish/recovery dates, sittings and results stay behind.
   const content = serializeStandalonePaper(source);
-  const created = await StandalonePaper.create({ teacherId, studentId, subjectId, unitId,
+  const created = await StandalonePaper.create({ teacherId, studentId, subjectId, unitId, taskCodes:source.taskCodes||[], learningObjective:source.learningObjective||"", ...normalizePaperModeSettings({},source),
     paperKind: content.paperKind, sessionType: content.sessionType, title: content.title,
     teacherNote: content.teacherNote, sourceUnitText: content.sourceUnitText,
     sourceRawText: content.sourceRawText, sourceFileName: content.sourceFileName,
@@ -1222,7 +1236,7 @@ async function assignStandalonePaperUnit({ teacherId, paperId, studentId, unitId
   const saved = await StandalonePaper.findOneAndUpdate({
     _id: paperId, teacherId, studentId, unitId: previousId || null,
   }, {
-    $set: { unitId: nextId || null },
+    $set: { unitId: nextId || null, taskCodes: [], learningObjective: "" },
     $push: { unitAssignmentHistory: {
       previousUnitId: previousId || null, unitId: nextId || null,
       teacherId, occurredAt: new Date(),
@@ -1235,6 +1249,26 @@ async function assignStandalonePaperUnit({ teacherId, paperId, studentId, unitId
   console.info("[standalone-paper] unit_assigned", { paperId: String(paperId),
     studentId: String(studentId), teacherId: String(teacherId), unitId: nextId });
   return serializeStandalonePaper(saved);
+}
+
+async function normalizePaperCurriculum(payload, existing, subjectId) {
+  const previous = String(existing?.unitId?._id || existing?.unitId || "");
+  const unitId = payload.unitId === undefined ? previous : String(payload.unitId || "").trim();
+  const unitChanged = unitId !== previous;
+  const rawCodes = payload.taskCodes ?? (unitChanged ? [] : existing?.taskCodes) ?? [];
+  if(!Array.isArray(rawCodes)) throw createError(400,"Select valid Task Focus criteria.");
+  const taskCodes=[...new Set(rawCodes.map(code=>String(code).trim().toUpperCase()))];
+  if(taskCodes.some(code=>!/^[PMD]\d+$/.test(code))||taskCodes.length>12) throw createError(400,"Select valid Task Focus criteria.");
+  if(!unitId) {
+    if(taskCodes.length) throw createError(400,"Choose the unit before its learning objectives.");
+    return {unitId:null,taskCodes:[],learningObjective:""};
+  }
+  if(!mongoose.isValidObjectId(unitId)||!await Unit.exists({_id:unitId,...standalonePaperUnitFilter(subjectId)}))
+    throw createError(400,"Select an existing unit for this subject.");
+  const unit=await resolveReportUnit(subjectId,unitId);
+  if(taskCodes.some(code=>!unit.criteria.some(c=>c.code===code))) throw createError(400,"Choose objectives from this exact unit.");
+  const learningObjective=taskCodes.map(code=>unit.criteria.find(c=>c.code===code)?.canonicalObjective||"").filter(Boolean).join("\n");
+  return {unitId,taskCodes,learningObjective};
 }
 
 async function createStandalonePaper({
@@ -1265,10 +1299,13 @@ async function createStandalonePaper({
     subjectId,
   });
 
+  const curriculum = await normalizePaperCurriculum(payload,{},subjectId);
   const created = await StandalonePaper.create({
+    ...curriculum,
     teacherId,
     studentId,
     subjectId,
+    ...normalizePaperModeSettings(payload),
     paperKind,
     sessionType,
     title,
@@ -1367,7 +1404,12 @@ async function updateStandalonePaper({
     payload.items !== undefined ? payload.items : existing.items,
   );
 
+  const curriculum = await normalizePaperCurriculum(payload,existing,subjectId);
+  const previousUnitId=String(existing.unitId?._id||existing.unitId||"");
+  const changesUnit=String(curriculum.unitId||"")!==previousUnitId;
+  if(changesUnit && await StandalonePaperSession.exists({paperId,status:"active"})) throw createError(409,"Wait until the active student sitting finishes.");
   const update = {
+    ...curriculum,    ...normalizePaperModeSettings(payload,existing),
     sessionType: nextSessionType,
     title: nextTitle,
     teacherNote: String(
@@ -1404,7 +1446,12 @@ async function updateStandalonePaper({
     items,
   };
 
-  await StandalonePaper.findByIdAndUpdate(paperId, update);
+  if(changesUnit){
+    const saved=await StandalonePaper.findOneAndUpdate({_id:paperId,teacherId,unitId:previousUnitId||null,status:"draft"},
+      {$set:update,$push:{unitAssignmentHistory:{previousUnitId:previousUnitId||null,unitId:curriculum.unitId,teacherId,occurredAt:new Date()}}},
+      {new:true,runValidators:true});
+    if(!saved) throw createError(409,"The draft changed. Refresh before saving.");
+  } else await StandalonePaper.findByIdAndUpdate(paperId, update);
 
   const saved = await StandalonePaper.findById(paperId)
     .populate("subjectId", "name icon color")

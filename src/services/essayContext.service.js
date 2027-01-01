@@ -26,8 +26,8 @@ function normalizeLearningResourceUrl(value, { strict = false } = {}) {
   return "";
 }
 
-async function getEssayContext({ actorId, actorRole, missionId, taskCodes }) {
-  if (!["teacher", "student"].includes(actorRole)) {
+async function getEssayContext({ actorId, actorRole, missionId, taskCodes, missionLearningContext = false }) {
+  if (!["teacher", "student"].includes(actorRole) || (missionLearningContext && actorRole !== "student")) {
     throw error(403, "Essay access denied.", "ESSAY_ACCESS_DENIED");
   }
   // WHY: School scope is also applied by the existing Mongoose school plugin.
@@ -40,20 +40,36 @@ async function getEssayContext({ actorId, actorRole, missionId, taskCodes }) {
       $or: [{ status: "published" }, { status: { $exists: false } }],
     }),
     isArchived: { $ne: true },
-    draftFormat: "ESSAY_BUILDER",
+    draftFormat: missionLearningContext ? { $in: ["THEORY", "QUESTIONS", "ESSAY_BUILDER"] } : "ESSAY_BUILDER",
   }).lean();
-  if (!mission) throw error(404, "Essay mission not found.", "ESSAY_NOT_FOUND");
-  const codes = [...new Set((actorRole === "teacher" && taskCodes !== undefined
+  if (!mission) throw error(404, missionLearningContext ? "Mission not found." : "Essay mission not found.", "ESSAY_NOT_FOUND");
+  let codes = [...new Set((actorRole === "teacher" && taskCodes !== undefined
     ? String(taskCodes).split(",") : mission.taskCodes || [])
     .map((code) => String(code).trim().toUpperCase()).filter(Boolean))];
+  if (missionLearningContext) codes = codes.filter(code => /^[PMD]\d+$/.test(code)).slice(0, 8);
   if (codes.length > 8 || codes.some((code) => !/^[PMD]\d+$/.test(code))) {
     throw error(400, "Select valid Task Focus codes.", "INVALID_TASK_FOCUS");
+  }
+  // Explicit teacher-authored objective is the saved mission's exact text.
+  // Do not infer another student's or another unit's objective.
+  const curriculumUnit = await resolveReportUnit(mission.subjectId, mission.unitId);
+  const explicitObjective = String(mission.learningObjective || "").trim();
+  const unchangedCodes = actorRole === "student" || taskCodes === undefined ||
+      codes.join(",") === (mission.taskCodes || []).join(",");
+  const canonical = codes.length === 1 ? curriculumUnit?.criteria.find(item => item.code === codes[0])?.canonicalObjective : "";
+  if ((canonical || explicitObjective) && unchangedCodes) {
+    const unit = curriculumUnit;
+    return {
+      ...(unit ? { unitNumber: unit.unitNumber || null, unitTitle: unit.title || "" } : {}),
+      learningOutcomes: [{ taskCode: codes.join(" + "), text: canonical || explicitObjective, available: true }],
+      learningResourceUrl: normalizeLearningResourceUrl(mission.draftJson?.learningResourceUrl),
+    };
   }
   const [reports, evidence] = await Promise.all([
     CriterionReportDraft.find({
       studentId: mission.studentId, subjectId: mission.subjectId,
       taskCode: { $in: codes },
-    }).select("taskCode criterionWording legacyUnitId unitDrafts").lean(),
+    }).select(`taskCode criterionWording legacyUnitId unitDrafts.${String(mission.unitId || "unassigned")}.criterionWording`).lean(),
     Mission.find({
       studentId: mission.studentId, subjectId: mission.subjectId,
       unitId: mission.unitId || null,
@@ -63,9 +79,10 @@ async function getEssayContext({ actorId, actorRole, missionId, taskCodes }) {
         { status: "published" }, { status: { $exists: false } }],
     }).select("taskCodes taskFocusAssignedAt availableOnDate createdAt draftFormat questionCount questions._id evidenceCurrentExcluded assessmentSequenceByTaskCode criterionWording draftJson.criterionWording draftJson.criterionTitle").lean(),
   ]);
-  const unit = await resolveReportUnit(mission.subjectId, mission.unitId);
+  const unit = curriculumUnit;
   const byCode = new Map(reports.map((report) => [report.taskCode, scopedReportDraft(report, mission.unitId)?.criterionWording]));
   return {
+    ...(unit ? { unitNumber: unit.unitNumber || null, unitTitle: unit.title || "" } : {}),
     learningOutcomes: codes.map((taskCode) => {
       // WHY: Reuse the report's current-evidence selection, but never assign a
       // legacy single wording to several criteria without a per-code override.
@@ -74,7 +91,7 @@ async function getEssayContext({ actorId, actorRole, missionId, taskCodes }) {
       const selected = selectCurrentEvidenceMissions(candidates, taskCode);
       if (!Object.values(selected).some(Boolean) && mission.taskCodes?.length === 1 &&
           mission.taskCodes[0] === taskCode) selected.essay = mission;
-      const wording = resolveCriterionWording(selected, taskCode, "", byCode.get(taskCode) || unit?.criteria.find(item => item.code === taskCode)?.description);
+      const wording = resolveCriterionWording(missionLearningContext && mission.taskCodes?.length === 1 ? { current: mission, ...selected } : selected, taskCode, "", byCode.get(taskCode) || unit?.criteria.find(item => item.code === taskCode)?.description);
       return { taskCode, text: wording.available ? wording.text : "", available: wording.available };
     }),
     learningResourceUrl: normalizeLearningResourceUrl(mission.draftJson?.learningResourceUrl),

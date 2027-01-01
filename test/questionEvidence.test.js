@@ -131,6 +131,7 @@ async function withUploadStubs(
     missionFindById: Mission.findById,
     workDraftFindOne: MissionWorkDraft.findOne,
     evidenceFindOne: QuestionEvidenceFile.findOne,
+    evidenceFind: QuestionEvidenceFile.find,
     evidenceCreate: QuestionEvidenceFile.create,
     evidenceUpdateOne: QuestionEvidenceFile.updateOne,
     gridDescriptor: Object.getOwnPropertyDescriptor(
@@ -182,6 +183,7 @@ async function withUploadStubs(
       evidenceFindCount === 1 ? existingDraft : existingSubmitted,
     );
   };
+  QuestionEvidenceFile.find = () => queryReturning(existingDraft ? [existingDraft] : []);
   QuestionEvidenceFile.create = async (payload) => {
     created.push(payload);
     return { _id: new mongoose.Types.ObjectId(), ...payload };
@@ -196,6 +198,7 @@ async function withUploadStubs(
     Mission.findById = originals.missionFindById;
     MissionWorkDraft.findOne = originals.workDraftFindOne;
     QuestionEvidenceFile.findOne = originals.evidenceFindOne;
+    QuestionEvidenceFile.find = originals.evidenceFind;
     QuestionEvidenceFile.create = originals.evidenceCreate;
     QuestionEvidenceFile.updateOne = originals.evidenceUpdateOne;
     Object.defineProperty(
@@ -416,6 +419,34 @@ test("student permission defaults off while teacher ownership remains allowed", 
   }
 });
 
+test("Essay Builder evidence is authorized by exact guided sentence and defaults off", async () => {
+  const originalFindById = Mission.findById;
+  const sentences = [{ id: "s1", allowStudentUpload: true }, { id: "s2" }];
+  let nested = false;
+  let submitted = false;
+  Mission.findById = () => ({
+    lean: async () => ({
+      _id: "essay-1", studentId: "student-1", createdBy: "teacher-1",
+      draftFormat: "ESSAY_BUILDER", questions: [],
+      draftJson: nested ? { builder: { sentences } } : { sentences },
+      latestResultPackageId: submitted ? "result-1" : null,
+    }),
+  });
+  const scope = { actorId: "student-1", actorRole: "student", missionId: "essay-1", requireEditable: true };
+  try {
+    for (const legacy of [false, true]) {
+      nested = legacy;
+      const allowed = await questionEvidence.authorizeContext({ ...scope, questionIndex: 0 });
+      assert.equal(allowed.question.id, "s1");
+      await assert.rejects(questionEvidence.authorizeContext({ ...scope, questionIndex: 1 }), e => e.code === "STUDENT_UPLOAD_DISABLED");
+      await assert.rejects(questionEvidence.authorizeContext({ ...scope, actorId: "other-student", questionIndex: 0 }), e => e.code === "EVIDENCE_ACCESS_DENIED");
+      await assert.rejects(questionEvidence.authorizeContext({ ...scope, questionIndex: 2 }), e => e.code === "QUESTION_NOT_FOUND");
+    }
+    submitted = true;
+    await assert.rejects(questionEvidence.authorizeContext({ ...scope, questionIndex: 0 }), e => e.code === "EVIDENCE_SUBMITTED");
+  } finally { Mission.findById = originalFindById; }
+});
+
 test("teacher upload preserves original bytes and exact question association", async () => {
   const buffer = Buffer.concat([
     Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
@@ -493,6 +524,30 @@ test("draft replacement supersedes metadata and removes only old stored bytes", 
       assert.deepEqual(deleted, [String(oldStorageId)]);
     },
   );
+});
+
+test("append preserves existing evidence and original bytes", async () => {
+  await withUploadStubs({
+    mission: { _id: "mission-1", studentId: "student-1", subjectId: "subject-1", createdBy: "teacher-1",
+      questions: [{ id: "q1", allowStudentUpload: true }] },
+    existingDraft: { _id: "old-file", uploadedByRole: "teacher", storageFileId: new mongoose.Types.ObjectId() },
+  }, async ({ stored, created, deleted, updated }) => {
+    for (const name of ["first.pdf", "second.pdf"]) {
+      await questionEvidence.uploadQuestionEvidence({ actorId: "student-1", actorRole: "student",
+        missionId: "mission-1", questionIndex: 0, append: true,
+        file: { originalname: name, mimetype: "application/pdf", buffer: await pdfBuffer() } });
+    }
+    assert.equal(stored.length, 2); assert.equal(created.length, 2);
+    assert.deepEqual(deleted, []); assert.deepEqual(updated, []);
+  });
+});
+
+test("raster pictures accept valid PNG and reject disguised or oversized dimensions", async () => {
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aewsAAAAASUVORK5CYII=", "base64");
+  assert.equal(await questionEvidence.detectUploadedType({ originalname: "photo.png", mimetype: "image/png", buffer: png }), "png");
+  await assert.rejects(questionEvidence.detectUploadedType({ originalname: "fake.jpg", mimetype: "image/jpeg", buffer: png }), e => e.code === "INVALID_FILE_SIGNATURE");
+  const huge = Buffer.from(png); huge.writeUInt32BE(999999, 16);
+  await assert.rejects(questionEvidence.detectUploadedType({ originalname: "huge.png", mimetype: "image/png", buffer: huge }), e => e.code === "INVALID_FILE_SIGNATURE");
 });
 
 test("student cannot access another learner mission even when upload is enabled", async () => {

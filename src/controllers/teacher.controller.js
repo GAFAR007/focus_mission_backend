@@ -418,6 +418,17 @@ async function previewMission(req, res, next) {
   }
 }
 
+async function getStudentMissionAttemptSummary(req, res, next) {
+  try {
+    const summary = await teacherService.getStudentMissionAttemptSummary({
+      teacherId: req.user.id,
+      studentId: req.params.id,
+      missionId: req.params.missionId,
+    });
+    res.json({ summary });
+  } catch (error) { next(error); }
+}
+
 async function getRecentMissions(req, res, next) {
   try {
     const missions = await teacherService.listRecentMissions(
@@ -1126,6 +1137,7 @@ async function uploadMissionQuestionEvidence(req, res, next) {
       missionId: req.params.missionId,
       questionIndex: Number(req.params.questionIndex),
       file: req.file,
+      append: req.body?.append === "true",
     });
     res.status(201).json({ evidenceFile });
   } catch (error) {
@@ -1140,6 +1152,7 @@ async function removeMissionQuestionEvidence(req, res, next) {
       actorRole: "teacher",
       missionId: req.params.missionId,
       questionIndex: Number(req.params.questionIndex),
+      evidenceId: req.query.evidenceId,
     });
     res.json(result);
   } catch (error) {
@@ -1217,6 +1230,7 @@ module.exports = {
   getSubjects,
   getStudentResults,
   getStudentMissionPathway,
+  getStudentMissionAttemptSummary,
   getReportNavigation,
   exportStudentPowerpoint,
   exportStudentWorkArchive,

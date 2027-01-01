@@ -151,7 +151,7 @@ async function leaderboard({ userId, period = 'overall', unitId = null, criterio
   const units = await leaderboardUnits(actor);
   const selected = unitId ? units.find(unit=>unit.id===String(unitId)) : null;
   if ((unitId && !selected) || (criterion && !selected?.criteria.includes(criterion))) throw unavailable();
-  const students = await User.find({ role: 'student', isArchived: { $ne: true }, isPlaceholder: { $ne: true } }).select('name xp').lean();
+  const students = await User.find({ role: 'student', isArchived: { $ne: true }, isPlaceholder: { $ne: true } }).select('name xp avatar').lean();
   const scopedTotals = selected ? await unitLeaderboard({unitId:selected.id,criterion,period,start,end,students}) : null;
   const weekly = await XpTransaction.aggregate([
     { $match: { earnedAt: { $gte: start, $lte: end } } },
@@ -166,13 +166,15 @@ async function leaderboard({ userId, period = 'overall', unitId = null, criterio
     // WHY: Teachers/mentors retain their assigned-student full-name boundary.
     const maySeeFullName = actor.role === 'management' || (['teacher', 'mentor'].includes(actor.role) && actor.assignedStudents?.some(value => String(value) === id));
     return { id, name: maySeeFullName ? student.name : privateName(student.name), totalXp: student.xp,
+      // Profile pictures are available only to the learner or already-authorized staff, never masked peers.
+      ...((maySeeFullName || id === String(userId)) && student.avatar ? {avatar: student.avatar} : {}),
       weeklyXp: weekById.get(id)?.xp || 0, milestone: highest.get(id) || 0, isYou: id === String(userId),
       ...(scopedTotals ? {totalXp:0,weeklyXp:0,milestone:0,scopedXp:scopedTotals.get(id)} : {}) };
   });
   const field = scopedTotals ? 'scopedXp' : period === 'weekly' ? 'weeklyXp' : 'totalXp';
   rows.sort((a, b) => b[field] - a[field] || a.id.localeCompare(b.id));
   // WHY: IDs are only used internally for deterministic ties; the response
-  // exposes no peer identifiers, emails, scores, or contact/profile metadata.
+  // exposes no masked peer identifiers, emails, or contact/profile metadata.
   return { period, units, unitId:selected?.id || null, criterion, trackingStartedAt: school.xpTrackingStartedAt, weekStart: start, weekEnd: end,
     partialWeek: school.xpTrackingStartedAt > start,
     myRank: rows.findIndex(row => row.isYou) + 1 || null,

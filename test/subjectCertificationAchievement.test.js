@@ -369,3 +369,26 @@ test("19. moved-out source evidence is historical and cannot count twice", () =>
   assert.equal(evaluation.certificationCounted, false);
   assert.match(evaluation.reason, /historical here/);
 });
+
+
+test("same P1 in two units cannot create a mixed qualification pass", () => {
+  const t = {...theory({score:85}), unitId:"unit-11", learningObjective:"Explain online business"};
+  const a = {...assessment({correct:8}), unitId:"unit-12", learningObjective:"Explain finance"};
+  const mixed = buildSubjectCertificationSummary({settingsContext:settingsContext(), evaluations:[t,a]});
+  assert.equal(mixed.certificateUnlocked,false);
+  assert.equal(mixed.evidenceRows[0].theoryPassed && mixed.evidenceRows[0].assessmentAPassed,false);
+  const same = buildSubjectCertificationSummary({settingsContext:settingsContext(), evaluations:[t,{...a,unitId:"unit-11",learningObjective:"Explain online business"}]});
+  assert.equal(same.certificateUnlocked,true);
+  assert.equal(same.evidenceRows[0].unitId,"unit-11");
+  assert.deepEqual(same.evidenceRows[0].learningObjectives,["Explain online business"]);
+});
+test("result history uses immutable curriculum context rather than a changed mission", () => {
+  const item = buildStudentMissionHistoryItem({
+    mission:{_id:"m",unitId:"unit-12",learningObjective:"New wording"},
+    resultPackage:{_id:"r",meta:{unitId:"unit-11",unitTitle:"Online Business",unitNumber:11,learningObjective:"Original wording"}},
+    certificationSummary:{}
+  });
+  assert.equal(item.unitId,"unit-11");
+  assert.equal(item.unitNumber,11);
+  assert.equal(item.learningObjective,"Original wording");
+});

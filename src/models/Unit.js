@@ -32,6 +32,8 @@ const unitSchema = new mongoose.Schema(
       validator: values => values.every(value => /^[PMD]\d+$/.test(value)),
       message: "Report criterion codes must use P, M or D followed by a number.",
     } },
+    // Canonical teacher-authored wording for report-only criterion codes.
+    reportLearningObjectives: { type: Map, of: String, default: {} },
     description: {
       type: String,
       default: "",

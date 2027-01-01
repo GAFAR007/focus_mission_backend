@@ -31,7 +31,7 @@ const MAX_ZIP_EXPANDED_BYTES = 64 * 1024 * 1024;
 const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
 const GRIDFS_BUCKET = "questionEvidence";
 const ALLOWED_EXTENSIONS = new Set([
-  ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx",
+  ".pdf", ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".png", ".jpg", ".jpeg",
 ]);
 const OOXML_FOLDER_BY_EXTENSION = Object.freeze({
   ".docx": "word/",
@@ -39,6 +39,8 @@ const OOXML_FOLDER_BY_EXTENSION = Object.freeze({
   ".xlsx": "xl/",
 });
 const MIME_BY_TYPE = Object.freeze({
+  png: "image/png",
+  jpeg: "image/jpeg",
   pdf: "application/pdf",
   doc: "application/msword",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -117,6 +119,33 @@ function allowedMimeForType(mimeType, detectedType) {
   return normalized === MIME_BY_TYPE[detectedType];
 }
 
+// Inspect raster headers and bound decoded dimensions before accepting pictures.
+function rasterDimensions(buffer, type) {
+  if (type === "png" && buffer.length >= 45 &&
+      startsWith(buffer, Buffer.from([137,80,78,71,13,10,26,10])) &&
+      buffer.readUInt32BE(8) === 13 && buffer.toString("ascii", 12, 16) === "IHDR" &&
+      buffer.subarray(-8, -4).toString("ascii") === "IEND") {
+    return [buffer.readUInt32BE(16), buffer.readUInt32BE(20)];
+  }
+  if (type === "jpeg" && buffer.length >= 12 && buffer[0] === 255 && buffer[1] === 216 &&
+      buffer[buffer.length - 2] === 255 && buffer[buffer.length - 1] === 217) {
+    let i = 2;
+    while (i + 4 <= buffer.length && buffer[i] === 255) {
+      while (buffer[i] === 255) i += 1;
+      const marker = buffer[i++];
+      if (marker === 218 || marker === 217) break;
+      if (i + 2 > buffer.length) break;
+      const len = buffer.readUInt16BE(i);
+      if (len < 2 || i + len > buffer.length) break;
+      if ([192,193,194,195,197,198,199,201,202,203,205,206,207].includes(marker) && len >= 7) {
+        return [buffer.readUInt16BE(i + 5), buffer.readUInt16BE(i + 3)];
+      }
+      i += len;
+    }
+  }
+  return null;
+}
+
 async function detectUploadedType(file) {
   const buffer = file?.buffer;
   const extension = extensionFor(file?.originalname);
@@ -129,13 +158,18 @@ async function detectUploadedType(file) {
   if (!ALLOWED_EXTENSIONS.has(extension)) {
     throw createError(
       415,
-      "Unsupported file type. Upload PDF, Word, PowerPoint, or Excel evidence.",
+      "Unsupported file type. Upload PNG, JPEG, PDF, Word, PowerPoint, or Excel evidence.",
       "UNSUPPORTED_FILE_TYPE",
     );
   }
 
   let detectedType = "";
-  if (extension === ".pdf" && buffer.subarray(0, 5).toString("ascii") === "%PDF-") {
+  if ([".png", ".jpg", ".jpeg"].includes(extension)) {
+    const type = extension === ".png" ? "png" : "jpeg";
+    const dimensions = rasterDimensions(buffer, type);
+    if (dimensions && dimensions.every(n => n > 0 && n <= 12000) &&
+        dimensions[0] * dimensions[1] <= 40_000_000) detectedType = type;
+  } else if (extension === ".pdf" && buffer.subarray(0, 5).toString("ascii") === "%PDF-") {
     detectedType = "pdf";
   } else if ([".doc", ".ppt", ".xls"].includes(extension) && startsWith(buffer, LEGACY_OLE_SIGNATURE)) {
     detectedType = extension.slice(1);
@@ -163,7 +197,7 @@ async function detectUploadedType(file) {
   if (!detectedType || !allowedMimeForType(file?.mimetype, detectedType)) {
     // WHY: Neither the extension nor browser-provided MIME is trusted alone;
     // the signature/container and declared type must agree before storage.
-    throw createError(415, "The file content does not match its Word, PDF, PowerPoint, or Excel type.", "INVALID_FILE_SIGNATURE");
+    throw createError(415, "The file content does not match its declared image or document type.", "INVALID_FILE_SIGNATURE");
   }
   return detectedType;
 }
@@ -532,6 +566,9 @@ async function extractStructuredContent(buffer, detectedType) {
     case "docx": parsed = await parseDocx(buffer); break;
     case "pptx": parsed = await parsePptx(buffer); break;
     case "xlsx": parsed = await parseXlsx(buffer); break;
+    case "png": case "jpeg":
+      parsed = { parsedType: "unavailable", extractedContent: null, extractionError: "Picture saved. Open or download the original image." };
+      break;
     default:
       parsed = {
         parsedType: "unavailable",
@@ -619,13 +656,29 @@ function serializeQuestionEvidence(record) {
   };
 }
 
+// Essay Builder stores guided sentences in draftJson, not mission.questions.
+function missionEvidenceQuestions(mission) {
+  if (mission?.draftFormat !== "ESSAY_BUILDER") return mission?.questions || [];
+  const draft = mission.draftJson || {};
+  const sentences = Array.isArray(draft.sentences) ? draft.sentences : draft.builder?.sentences;
+  return Array.isArray(sentences) ? sentences : [];
+}
+
 async function loadMissionQuestion({ missionId, questionIndex }) {
   const mission = await Mission.findById(missionId).lean();
   const index = Number(questionIndex);
-  if (!mission || !Number.isInteger(index) || index < 0 || index >= (mission.questions || []).length) {
+  const questions = missionEvidenceQuestions(mission);
+  if (!mission || !Number.isInteger(index) || index < 0 || index >= questions.length) {
     throw createError(404, "Mission question not found.", "QUESTION_NOT_FOUND");
   }
-  return { mission, question: mission.questions[index], questionIndex: index };
+  const question = questions[index];
+  if (mission.draftFormat === "ESSAY_BUILDER") {
+    const id = String(question?.id || "").trim();
+    if (!id || questions.filter(item => String(item?.id || "").trim() === id).length !== 1) {
+      throw createError(409, "Essay sentence must have a unique identity before uploading evidence.", "QUESTION_NOT_FOUND");
+    }
+  }
+  return { mission, question, questionIndex: index };
 }
 
 async function assertTeacherAuthority({ teacherId, mission }) {
@@ -672,7 +725,7 @@ async function authorizeContext({ actorId, actorRole, missionId, questionIndex, 
   return context;
 }
 
-async function uploadQuestionEvidence({ actorId, actorRole, missionId, questionIndex, file }) {
+async function uploadQuestionEvidence({ actorId, actorRole, missionId, questionIndex, file, append = false }) {
   console.info("[question-evidence] upload_start", { actorId, actorRole, missionId, questionIndex });
   const { mission, question } = await authorizeContext({
     actorId, actorRole, missionId, questionIndex, requireEditable: actorRole === "student",
@@ -703,12 +756,18 @@ async function uploadQuestionEvidence({ actorId, actorRole, missionId, questionI
       "EVIDENCE_SUBMITTED",
     );
   }
-  if (actorRole === "student" && existingDraft?.uploadedByRole === "teacher") {
+  if (!append && actorRole === "student" && existingDraft?.uploadedByRole === "teacher") {
     throw createError(
       403,
       "Students cannot replace teacher-added evidence.",
       "EVIDENCE_ACCESS_DENIED",
     );
+  }
+  if (!append && existingDraft) {
+    const drafts = await QuestionEvidenceFile.find({ missionId: mission._id, questionId, status: "draft" }).select("_id").lean();
+    if (drafts.length > 1) {
+      throw createError(409, "Use the updated app to manage multiple evidence files.", "EVIDENCE_FILE_ID_REQUIRED");
+    }
   }
   if (mission.latestResultPackageId && existingDraft) {
     throw createError(409, "Submitted evidence cannot be replaced directly. Create a redo instead.", "EVIDENCE_SUBMITTED");
@@ -766,7 +825,7 @@ async function uploadQuestionEvidence({ actorId, actorRole, missionId, questionI
     throw error;
   }
 
-  if (existingDraft) {
+  if (existingDraft && !append) {
     await QuestionEvidenceFile.updateOne(
       { _id: existingDraft._id, status: "draft" },
       { $set: { status: "superseded", supersededAt: new Date() } },
@@ -829,7 +888,7 @@ async function listMissionQuestionEvidence({ actorId, actorRole, missionId }) {
   ];
 }
 
-async function removeDraftQuestionEvidence({ actorId, actorRole, missionId, questionIndex }) {
+async function removeDraftQuestionEvidence({ actorId, actorRole, missionId, questionIndex, evidenceId }) {
   const { question } = await authorizeContext({
     actorId,
     actorRole,
@@ -840,11 +899,15 @@ async function removeDraftQuestionEvidence({ actorId, actorRole, missionId, ques
   const questionId = String(
     question?.id || `question-${Number(questionIndex) + 1}`,
   );
-  const record = await QuestionEvidenceFile.findOne({
-    missionId,
-    questionId,
-    status: "draft",
-  });
+  const filter = { missionId, questionId, status: "draft" };
+  if (evidenceId) {
+    if (!mongoose.isValidObjectId(evidenceId)) throw createError(400, "Invalid evidence file.", "EVIDENCE_NOT_FOUND");
+    filter._id = evidenceId;
+  } else {
+    const candidates = await QuestionEvidenceFile.find(filter).select("_id").lean();
+    if (candidates.length > 1) throw createError(409, "Choose one exact file to remove.", "EVIDENCE_FILE_ID_REQUIRED");
+  }
+  const record = await QuestionEvidenceFile.findOne(filter);
   if (!record) throw createError(404, "Draft evidence file not found.", "EVIDENCE_NOT_FOUND");
   if (actorRole === "student" && record.uploadedByRole !== "student") {
     throw createError(403, "Students cannot remove teacher-added evidence.", "EVIDENCE_ACCESS_DENIED");
@@ -887,11 +950,11 @@ async function finalizeMissionEvidence({ studentId, missionId, resultPackageId }
     QuestionEvidenceFile.find({
       studentId, missionId, status: "draft",
     }).sort({ questionIndex: 1, createdAt: 1 }),
-    Mission.findById(missionId).select("questions.id").lean(),
+    Mission.findById(missionId).select("questions.id draftFormat draftJson").lean(),
   ]);
   if (records.length === 0) return [];
   const questionIndexById = new Map(
-    (mission?.questions || []).map((question, index) => [
+    missionEvidenceQuestions(mission).map((question, index) => [
       String(question?.id || `question-${index + 1}`),
       index,
     ]),
@@ -914,10 +977,10 @@ async function draftQuestionEvidenceForMission({ studentId, missionId }) {
       missionId,
       status: "draft",
     }).sort({ questionIndex: 1, createdAt: 1 }).lean(),
-    Mission.findById(missionId).select("questions.id").lean(),
+    Mission.findById(missionId).select("questions.id draftFormat draftJson").lean(),
   ]);
   const questionIndexById = new Map(
-    (mission?.questions || []).map((question, index) => [
+    missionEvidenceQuestions(mission).map((question, index) => [
       String(question?.id || `question-${index + 1}`),
       index,
     ]),

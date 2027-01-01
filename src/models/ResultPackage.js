@@ -91,6 +91,11 @@ const resultPackageSchema = new mongoose.Schema(
         default: "",
         trim: true,
       },
+      // Frozen curriculum context from the assigned mission. Missing on legacy results.
+      unitId: { type: String, trim: true },
+      unitTitle: { type: String, trim: true },
+      unitNumber: { type: Number },
+      learningObjective: { type: String, trim: true },
       taskCodes: {
         type: [String],
         default: [],

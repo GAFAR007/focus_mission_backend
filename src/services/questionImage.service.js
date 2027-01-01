@@ -34,6 +34,8 @@ function normalizeMissionPictures(draft) {
   assertPictureBudget(sentences);
   const normalized = sentences.map(sentence => ({
     ...sentence, ...normalizeQuestionImage(sentence),
+    // Per-sentence permission is explicit and defaults to off for legacy drafts.
+    allowStudentUpload: sentence?.allowStudentUpload === true,
   }));
   // WHY: Older AI drafts keep the same sentences under builder; retain that shape.
   return direct ? { ...draft, sentences: normalized }

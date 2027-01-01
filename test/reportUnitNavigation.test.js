@@ -196,6 +196,15 @@ test('numbered reports preserve evidence, permissions and unit ownership', { ski
       assert.equal((await req('/task-focus/P2/draft-report?unitId=unassigned')).body.report.criterionWording, 'Unassigned P2 LO');
       assert.equal((await req('/task-focus/P2/draft-report')).status, 409);
     });
+    await t.test('Task Focus pathway includes the exact unit and shared objective', async () => {
+      const {getStudentMissionPathway} = require('../src/services/teacher.service');
+      await scoped(()=>User.updateOne({_id:f.teacher._id},{$addToSet:{assignedStudents:f.student._id}}));
+      const data = await scoped(() => getStudentMissionPathway({teacherId:f.teacher._id,studentId:f.student._id,subjectId:f.subject._id}));
+      const original = data.missions.find(m=>m.id===String(f.mission._id));
+      assert.equal(original.unitId,unit11);
+      assert.equal(original.unitTitle,'Unit 11');
+      assert.ok(data.missions.every(m=>m.unitId !== unit12 || m.unitTitle === 'Unit 12'));
+    });
     await t.test('exports retain exact selected unit and both PDF copy routes', async () => {
       for (const copy of ['teacher','student']) {
         const response = await req(`/task-focus/P2/draft-report.pdf?unitId=${unit11}&copy=${copy}`, { binary: true });

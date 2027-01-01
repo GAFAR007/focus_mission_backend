@@ -352,6 +352,8 @@ function evaluateCertificationMission({
     missionType: draftFormat,
     assessmentSequence,
     missionId: String(mission?._id || mission?.id || ""),
+    unitId: String(mission?.unitId || ""),
+    learningObjective: String(mission?.learningObjective || ""),
     resultPackageId: String(resultPackage?._id || resultPackage?.id || ""),
     completedAt: completedAt ? new Date(completedAt).toISOString() : null,
     reason: "",
@@ -605,7 +607,7 @@ function resolveCriterionReason({ theory, assessmentA, criterionPassed }) {
   return `Theory at ${THEORY_PASS_PERCENT}% or higher and Assessment A at ${ASSESSMENT_PASS_CORRECT}/${ASSESSMENT_QUESTION_COUNT} are both required.`;
 }
 
-function pickBestEvidenceRow(evaluations, taskCode) {
+function pickScopedEvidenceRow(evaluations, taskCode) {
   const taskEvaluations = evaluations.filter(
     (item) => item.certificationEligible && item.certificationTaskCode === taskCode,
   );
@@ -637,6 +639,8 @@ function pickBestEvidenceRow(evaluations, taskCode) {
 
   return {
     taskCode,
+    unitId: String(primaryEvidence?.unitId || ""),
+    learningObjectives: [...new Set([theory, assessmentA, assessmentB].map(item => String(item?.learningObjective || "").trim()).filter(Boolean))],
     status,
     theoryPassed,
     theoryStatus: evidenceStatus(theory),
@@ -671,6 +675,24 @@ function pickBestEvidenceRow(evaluations, taskCode) {
     : primaryEvidence?.completedAt || null,
     reason: resolveCriterionReason({ theory, assessmentA, criterionPassed }),
   };
+}
+
+// Subject-level legacy plans still require one row per code. Never combine
+// independent evidence stages from different units (including unassigned).
+function pickBestEvidenceRow(evaluations, taskCode) {
+  const scoped = new Map();
+  for (const item of evaluations.filter(item => item.certificationEligible && item.certificationTaskCode === taskCode)) {
+    const key = String(item.unitId || "");
+    if (!scoped.has(key)) scoped.set(key, []);
+    scoped.get(key).push(item);
+  }
+  const rows = [...scoped.values()].map(items => pickScopedEvidenceRow(items, taskCode));
+  const ranks = {passed: 3, pending_review: 2, not_passed: 1, not_started: 0};
+  rows.sort((a,b) => (ranks[b.status] || 0) - (ranks[a.status] || 0) ||
+    Number(b.bestScorePercent || 0) - Number(a.bestScorePercent || 0) ||
+    String(b.completedAt || "").localeCompare(String(a.completedAt || "")) ||
+    a.unitId.localeCompare(b.unitId));
+  return rows[0] || pickScopedEvidenceRow([], taskCode);
 }
 
 function buildSubjectCertificationSummary({

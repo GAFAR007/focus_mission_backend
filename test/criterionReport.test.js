@@ -153,6 +153,7 @@ test("Q5 and Q8 report evidence is result-only", () => {
   assert.deepEqual(Object.keys(evidence).sort(), [
     "correct",
     "label",
+    "learningObjective",
     "missionId",
     "passed",
     "percent",

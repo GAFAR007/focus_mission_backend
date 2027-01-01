@@ -208,6 +208,10 @@ function buildRedoMissionData({ sourceMission, sourceResultPackage, teacherId, n
     reusedFromMissionId: null,
     redoOfMissionId: sourceMission._id,
     redoOfResultPackageId: sourceResultPackage._id,
+    redoReviewStatusAtRequest: (() => {
+      const status=String(sourceResultPackage?.evidence?.reviewStatus || sourceResultPackage?.evidence?.teacherReviewStatus || "");
+      return status==="scored"?"scored":status==="pending_review"?"pending_review":"unknown";
+    })(),
     evidenceCurrentExcluded: false,
   };
 }

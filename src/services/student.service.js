@@ -18,6 +18,8 @@ const Question = require("../models/Question");
 const ResultPackage = require("../models/ResultPackage");
 const SessionLog = require("../models/SessionLog");
 const Subject = require("../models/Subject");
+const Unit = require("../models/Unit");
+const Criterion = require("../models/Criterion");
 const Target = require("../models/Target");
 const Timetable = require("../models/Timetable");
 const User = require("../models/User");
@@ -141,6 +143,8 @@ function buildStudentMissionHistoryItem({
   mission,
   resultPackage,
   certificationSummary,
+  unit,
+  canonicalObjective,
 }) {
   const missionType = String(
     resultPackage?.missionType || mission?.draftFormat || "QUESTIONS",
@@ -167,6 +171,10 @@ function buildStudentMissionHistoryItem({
     title: resultPackage ? resultMissionName(resultPackage) : missionName(mission),
     missionType,
     taskCodes: Array.isArray(mission?.taskCodes) ? mission.taskCodes : [],
+    unitId: String(resultPackage?.meta?.unitId ?? mission?.unitId ?? ""),
+    unitTitle: String(resultPackage?.meta?.unitTitle ?? unit?.title ?? ""),
+    unitNumber: resultPackage?.meta?.unitNumber ?? unit?.unitNumber ?? null,
+    learningObjective: String(resultPackage?.meta?.learningObjective ?? (mission?.learningObjective || canonicalObjective || "")),
     assignedDate: String(
       resultPackage?.meta?.assignedDate ||
         mission?.availableOnDate ||
@@ -845,6 +853,13 @@ async function getSubjectReport({
     missions.map((mission) => [String(mission?._id || ""), mission]),
   );
 
+  const [units, criteria] = await Promise.all([
+    Unit.find({subjectId}).select("title unitNumber reportLearningObjectives").lean(),
+    Criterion.find({subjectId}).select("unitId title description").lean(),
+  ]);
+  const canonicalByUnitCode = new Map(criteria.map(c => [String(c.unitId)+":"+String(c.title).match(/^([PMD]\d+)(?=$|[\s:–—-])/i)?.[1]?.toUpperCase(), c.description]));
+
+  const unitById = new Map(units.map(unit => [String(unit._id), unit]));
   const missionHistory = await Promise.all(
     resultPackages.map(async (resultPackage) => {
       const mission = missionById.get(String(resultPackage?.missionId || "")) || null;
@@ -864,6 +879,12 @@ async function getSubjectReport({
         mission,
         resultPackage,
         certificationSummary,
+        unit: unitById.get(String(resultPackage?.meta?.unitId ?? mission?.unitId ?? "")),
+        canonicalObjective: mission?.taskCodes?.length === 1
+          ? canonicalByUnitCode.get(String(mission.unitId)+":"+mission.taskCodes[0]) ||
+            unitById.get(String(mission.unitId))?.reportLearningObjectives?.[mission.taskCodes[0]]
+          : "",
+
       });
     }),
   );
@@ -1086,20 +1107,64 @@ async function listAssignedMissions({ requesterId, requesterRole, studentId, sub
   });
 }
 
+async function recordedRetryResponse(audit, payload, session = null) {
+  const meta = audit.metadata || {};
+  if (String(meta.subjectId) !== String(payload.subjectId) ||
+      (meta.sessionType && meta.sessionType !== payload.sessionType) ||
+      !missionWorkDraftService.objectiveResponsesEqual(meta.questionResponses, payload?.resultEvidence?.questionResponses)) {
+    throw createError(409, "This attempt id already belongs to different recorded answers. Restart with a new attempt id.");
+  }
+  const student = await User.findOne({ _id: payload.studentId, role: "student" }).session(session);
+  if (!student) throw createError(404, "Student not found.");
+  // WHY: Return the same original audit ID and score on network replay, even
+  // after another attempt finishes, without creating an extra audit or XP.
+  return { retryRequired: true, attemptId: String(audit._id),
+    correctAnswers: meta.correctAnswers, completedQuestions: meta.completedQuestions,
+    totalQuestions: meta.totalQuestions, scorePercent: meta.scorePercent,
+    requiredCorrect: meta.requiredCorrect, student: serializeStudent(student) };
+}
+
+function isObjectiveUniqueConflict(error) {
+  return Number(error?.code) === 11000 &&
+    (/unique_objective_retry_attempt_key|unique_student_mission_work_draft/.test(String(error.message || "")) ||
+      (error.keyPattern?.studentId && (error.keyPattern?.missionId || error.keyPattern?.["metadata.missionId"])));
+}
+
 async function completeSession(payload) {
   if (payload.requesterRole === "student") assertStudentSelfAccess({ requesterId: payload.requesterId, studentId: payload.studentId });
-  await ensureWeeklyFixedTargets(payload.studentId, getCurrentDateKeyForStudent(payload.studentId));
+  const clientAttemptId = missionWorkDraftService.normalizeClientAttemptId(payload?.resultEvidence?.clientAttemptId, { optional: true });
+  if (clientAttemptId && (!payload.missionId || payload.requesterRole !== "student")) {
+    throw createError(400, "Objective attempt ids require a learner's assigned mission.");
+  }
+  if (clientAttemptId) await missionWorkDraftService.ensureObjectiveDraftIndexes();
+  // WHY: Keyed retries only record answers; don't race-create weekly goals
+  // on an unacknowledged/replayed stopped attempt. Legacy behavior is unchanged.
+  if (!clientAttemptId) await ensureWeeklyFixedTargets(payload.studentId, getCurrentDateKeyForStudent(payload.studentId));
   const session = await mongoose.startSession();
   let result;
   try {
     // WHY: The mission lock, result, session log and XP must commit together.
-    // Concurrent submissions conflict on the mission write and retry as locked.
-    await session.withTransaction(async () => { result = await completeSessionInTransaction(payload, session); });
+    // Concurrent submissions conflict on the mission/draft write and retry as
+    // locked, or return the prior keyed audit after a duplicate-key conflict.
+    for (let n = 0; n < 3; n++) {
+      try {
+        await session.withTransaction(async () => { result = await completeSessionInTransaction(payload, session, clientAttemptId); });
+        break;
+      } catch (error) {
+        if (!isObjectiveUniqueConflict(error)) throw error;
+        if (clientAttemptId) {
+          const prior = await missionWorkDraftService.findRetryAudit({ studentId: payload.studentId, missionId: payload.missionId, attemptId: clientAttemptId });
+          if (prior) { result = await recordedRetryResponse(prior, payload); break; }
+        }
+        if (n === 2) throw error;
+      }
+    }
   } finally {
     await session.endSession();
   }
   // WHY: A recorded retry never runs completion summaries or certification awards.
   if (result.retryRequired) return result;
+  if (clientAttemptId) await ensureWeeklyFixedTargets(payload.studentId, getCurrentDateKeyForStudent(payload.studentId));
   if (result.resultPackageId && payload.missionId) {
     try {
       await missionWorkDraftService.markMissionWorkDraftSubmitted({ studentId: payload.studentId, missionId: payload.missionId, resultPackageId: result.resultPackageId });
@@ -1127,7 +1192,7 @@ async function completeSession(payload) {
   };
 }
 
-async function completeSessionInTransaction(payload, session) {
+async function completeSessionInTransaction(payload, session, clientAttemptId = null) {
   const dateKey = getCurrentDateKeyForStudent(payload.studentId);
 
   let xpAwarded = 0;
@@ -1154,6 +1219,13 @@ async function completeSessionInTransaction(payload, session) {
   if (missionId) {
     const mission = await Mission.findOne(assignedMissionFilter({ ...payload, missionId }))
       .session(session).populate("subjectId", "name");
+    if (mission && clientAttemptId) {
+      if ((mission.draftFormat || "QUESTIONS") !== "QUESTIONS") {
+        throw createError(400, "Objective attempt ids apply only to objective questions.");
+      }
+      const prior = await missionWorkDraftService.findRetryAudit({ studentId: payload.studentId, missionId, attemptId: clientAttemptId, session });
+      if (prior) return recordedRetryResponse(prior, payload, session);
+    }
     await assertMissionOpen(mission, session);
 
     if (mission) {
@@ -1225,6 +1297,14 @@ async function completeSessionInTransaction(payload, session) {
           return { questionIndex: index, selectedIndex,
             correct: selectedIndex === Number(question.correctIndex) };
         });
+        const savedObjectiveResponses = await missionWorkDraftService.validateObjectiveSubmissionDraft({ studentId: payload.studentId, mission, attemptId: clientAttemptId, responses: markedResponses, session });
+        const savedByQuestion = new Map(savedObjectiveResponses.map(r=>[r.questionIndex,r]));
+        for(const response of markedResponses) {
+          const saved=savedByQuestion.get(response.questionIndex);
+          if(saved?.answeredAt && saved.selectedIndex===response.selectedIndex) response.answeredAt=saved.answeredAt;
+        }
+        // Never accept an attempt timestamp supplied by the client.
+        payload.resultEvidence = {...payload.resultEvidence,questionResponses:markedResponses};
         completedQuestions = responses.length;
         correctAnswers = markedResponses.filter((response) => response.correct).length;
         scorePercent = Math.round((correctAnswers / totalQuestions) * 100);
@@ -1257,8 +1337,13 @@ async function completeSessionInTransaction(payload, session) {
               completedQuestions, totalQuestions, correctAnswers, scorePercent,
               requiredCorrect: instantRestart ? totalQuestions : requiredCorrect,
               questionResponses: markedResponses, startedAt: mission.startedAt,
+              sessionType: mission.sessionType,
+              ...(clientAttemptId ? { clientAttemptId } : {}),
               submittedAt: new Date(), },
           }], { session });
+          // WHY: An acknowledged failed attempt can be retired only as part
+          // of the same committed audit transaction, not ahead of delivery.
+          await missionWorkDraftService.retireObjectiveAttempt({ studentId: payload.studentId, mission, attemptId: clientAttemptId, session });
           const retryStudent = await User.findOne({ _id: payload.studentId, role: "student" }).session(session);
           return { retryRequired: true, attemptId: String(audit._id),
             correctAnswers, completedQuestions, totalQuestions, scorePercent,
@@ -1472,6 +1557,12 @@ async function completeSessionInTransaction(payload, session) {
     resultEvidence: payload.resultEvidence,
     session,
   });
+
+  if (resultPackage && completedMission && !isEssayBuilderMission && !isTheoryMission) {
+    await missionWorkDraftService.lockObjectiveDraftOnCompletion({ studentId: payload.studentId,
+      mission: completedMission, attemptId: clientAttemptId,
+      responses: payload.resultEvidence?.questionResponses || [], resultPackageId: resultPackage._id, session });
+  }
 
   // WHY: XP is applied only on explicit completion so rewards remain tied to
   // finished work and deterministic score rules.

@@ -184,6 +184,14 @@ router.get(
   teacherController.getStudentMissionPathway,
 );
 
+// WHY: Reading attempts is restricted to the assigned teacher/student/subject
+// boundary; it never mutates mission state or awards XP.
+router.get("/students/:id/missions/:missionId/attempt-summary", [
+  param("id").isMongoId().withMessage("Valid student id is required."),
+  param("missionId").isMongoId().withMessage("Valid missionId is required."),
+  validateRequest,
+], teacherController.getStudentMissionAttemptSummary);
+
 // WHY: Use the existing teacher/timetable boundary for curriculum navigation.
 router.get("/students/:id/consolidation.pptx", [
   param("id").isMongoId().withMessage("Valid student id is required."), validateRequest,

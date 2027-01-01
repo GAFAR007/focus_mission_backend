@@ -149,6 +149,8 @@ const missionSchema = new mongoose.Schema(
     // WHY: Identical Task Focus codes in different units must not share reports.
     // Missing historical links remain unassigned until explicitly reconciled.
     unitId: { type: mongoose.Schema.Types.ObjectId, ref: "Unit", default: null },
+    // Teacher-confirmed mission learning objective; not a replacement for canonical curriculum wording.
+    learningObjective: { type: String, trim: true, default: "", maxlength: 5000 },
     sessionType: {
       type: String,
       enum: ["morning", "afternoon"],
@@ -435,6 +437,8 @@ const missionSchema = new mongoose.Schema(
       // WHY: Redo attempts must retain an auditable link to the completed
       // mission whose content was copied without changing that old mission.
     },
+    // Freeze the review state at the instant a teacher requests a revision.
+    redoReviewStatusAtRequest: {type:String,enum:["pending_review","scored","unknown"],default:"unknown"},
     redoOfResultPackageId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "ResultPackage",

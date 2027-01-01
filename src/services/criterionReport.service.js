@@ -198,6 +198,7 @@ function objectiveEvidence(label, mission, resultPackage) {
       label,
       status: "pending",
       missionId: String(mission._id || ""),
+    learningObjective: String(mission.learningObjective || ""),
       resultPackageId: "",
       questionEvidenceFiles: [],
     };
@@ -211,6 +212,7 @@ function objectiveEvidence(label, mission, resultPackage) {
     label,
     status: "scored",
     missionId: String(mission._id || ""),
+    learningObjective: String(mission.learningObjective || ""),
     resultPackageId: String(resultPackage._id || ""),
     correct,
     total,
@@ -240,6 +242,7 @@ function essayEvidence(mission, resultPackage, reportDraft) {
   const empty = {
     status: "pending",
     missionId: String(mission?._id || ""),
+    learningObjective: String(mission?.learningObjective || ""),
     resultPackageId: "",
     question: resolveEssayQuestion(mission),
     finalEssayText: "",
@@ -281,6 +284,7 @@ function theoryEvidence(mission, resultPackage, reportDraft) {
   const empty = {
     status: "pending",
     missionId: String(mission?._id || ""),
+    learningObjective: String(mission?.learningObjective || ""),
     resultPackageId: "",
     correct: null,
     total: 100,
@@ -409,6 +413,7 @@ function resolveCriterionWording(selected, taskCode, subjectName, override) {
   }
   for (const mission of Object.values(selected)) {
     const candidates = [
+      ...((mission?.taskCodes || []).length === 1 ? [mission?.learningObjective] : []),
       mission?.criterionWording,
       mission?.draftJson?.criterionWording,
       mission?.draftJson?.criterionTitle,
@@ -506,13 +511,28 @@ async function unitCriteria(subjectId, unit, { teacherId, studentId } = {}) {
       if (!savedByCode.has(document.taskCode)) savedByCode.set(document.taskCode, []);
       savedByCode.get(document.taskCode).push(wording);
     }
+    // Reuse mission objectives authored by this teacher for the exact curriculum
+    // unit. Never promote a multi-criterion objective into a single criterion.
+    const authored = await Mission.find({
+      subjectId, unitId: unit._id, createdBy: teacherId,
+      taskCodes: { $in: availableCodes }, learningObjective: { $exists: true, $ne: "" },
+      isArchived: { $ne: true },
+    }).select("taskCodes learningObjective").sort({ updatedAt: -1 }).limit(300).lean();
+    for (const mission of authored) {
+      const code = mission.taskCodes?.length === 1 ? mission.taskCodes[0] : "";
+      const wording = String(mission.learningObjective || "").trim();
+      if (!code || !wording || !availableCodes.includes(code)) continue;
+      if (!savedByCode.has(code)) savedByCode.set(code, []);
+      savedByCode.get(code).push(wording);
+    }
   }
   return availableCodes.map(code => {
     // Canonical curriculum wording wins. Otherwise show the latest saved teacher
     // wording; retain distinct versions so the teacher can choose explicitly.
-    const wordingOptions = [...new Set([descriptions.get(code), ...(savedByCode.get(code) || [])].filter(Boolean))];
+    const canonicalObjective = String(descriptions.get(code) || unit.reportLearningObjectives?.[code] || "").trim();
+    const wordingOptions = [...new Set([canonicalObjective, ...(savedByCode.get(code) || [])].filter(Boolean))];
     return { code, group: ({ P: "Pass", M: "Merit", D: "Distinction" })[code[0]],
-      description: wordingOptions[0] || "", wordingOptions };
+      description: wordingOptions[0] || "", canonicalObjective, wordingOptions };
   });
 }
 async function resolveReportUnit(subjectId, unitId, taskCode, wordingContext) {
@@ -724,9 +744,18 @@ async function getCriterionDraftReport({ teacherId, studentId, subjectId, taskCo
     q5: q5.status === "scored" ? q5.percent : null,
     q8: q8.status === "scored" ? q8.percent : null,
   });
-  const certification = (otherUnitEvidence ? [] : certifications)
-    .flatMap((summary) => summary.evidenceRows || [])
-    .find((row) => String(row.taskCode || "").toUpperCase() === normalizedTaskCode) || null;
+  // Build the exact selected unit's stage result; another unit with the same
+  // task code must neither contribute to nor hide this unit's achievement.
+  const unitEvaluations = await Promise.all(selectedMissions.map(mission =>
+    subjectCertificationService.getMissionCertificationSummary({
+      mission, resultPackage: resultFor(mission), subject: context.subject
+    })));
+  const scopedSummary = subjectCertificationService.buildSubjectCertificationSummary({
+    settingsContext: { requiredTaskCodes: [normalizedTaskCode], certificationEnabled: true },
+    evaluations: unitEvaluations,
+  });
+  const certification = certifications.some(summary => summary.requiredTaskCodes?.includes(normalizedTaskCode))
+    ? scopedSummary.evidenceRows[0] || null : null;
   const criterionWording = resolveCriterionWording(
     selected,
     normalizedTaskCode,
@@ -742,6 +771,7 @@ async function getCriterionDraftReport({ teacherId, studentId, subjectId, taskCo
     taskCode: normalizedTaskCode,
     title: `${context.subject.name} – ${unit?.title || "Unit not assigned"}`,
     evidenceTitle: `${context.student.name} – ${normalizedTaskCode}` ,
+    learningObjectives: [...new Set([unit?.criteria.find(item => item.code === normalizedTaskCode)?.canonicalObjective, ...selectedMissions.map(mission => String(mission.learningObjective || "").trim())].filter(Boolean))],
     criterionWording: criterionWording.text,
     criterionWordingAvailable: criterionWording.available,
     q5,

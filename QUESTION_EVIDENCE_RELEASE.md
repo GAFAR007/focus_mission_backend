@@ -1,0 +1,3 @@
+# Question evidence multi-file preflight
+
+Before any deployment, verify backups and the live collection indexes. Existing standalone one_draft_question_evidence and one_submitted_question_evidence unique indexes block multiple files. After explicit release approval, install the nonunique question_evidence_file_scope index, then remove only those two named old indexes in the authorized school database. Verify existing metadata counts and GridFS file IDs unchanged, upload two independent fictional files, finalize both, test exact-ID deletion and tenant isolation. Do not deploy until this migration and rollback plan are approved. Old clients retain single-file replacement only when exactly one draft exists; new clients append independently.

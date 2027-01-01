@@ -129,6 +129,46 @@ test('available subject variations create independent teacher-reviewed drafts', 
         await Plan.updateOne({ _id: plan._id }, { $set: { isActive: false } });
         assert.deepEqual((await request(catalogPath)).body.papers, []);
       });
+      await t.test('teacher saves a new Practice draft, updates mode and preserves independently reused settings', async () => {
+        const payload={...content, studentId:String(target._id),subjectId:String(subject._id),
+          title:"Mode settings fixture",targetDate:"2027-01-01",paperMode:"practice",shuffleQuestions:true,shuffleOptions:true};
+        const created=await request('/standalone-papers',{method:'POST',body:payload});
+        assert.equal(created.status,201,JSON.stringify(created.body));
+        assert.equal(created.body.paper.paperMode,"practice");
+        assert.equal(created.body.paper.shuffleQuestions,true);
+        const paperId=created.body.paper.id;
+        const updated=await request(`/standalone-papers/${paperId}`,{method:'PATCH',body:{paperMode:"formal",shuffleOptions:false}});
+        assert.equal(updated.status,200,JSON.stringify(updated.body));
+        assert.equal(updated.body.paper.paperMode,"formal");
+        assert.equal(updated.body.paper.shuffleQuestions,true);
+        assert.equal(updated.body.paper.shuffleOptions,false);
+        const refused=await request(`/standalone-papers/${paperId}`,{method:'PATCH',body:{paperMode:"unknown"}});
+        assert.equal(refused.status,400);
+        const persisted=await Paper.findById(paperId).lean();
+        assert.equal(persisted.paperMode,"formal");
+        const blocked=await request(`/standalone-papers/${paperId}/publish`,{method:'POST'});
+        assert.equal(blocked.status,400,JSON.stringify(blocked.body));
+        assert.match(JSON.stringify(blocked.body),/existing unit/i);
+        await Unit.updateOne({_id:unit11._id},{$set:{"reportLearningObjectives.P5":"Explain online selling"}});
+        const assigned=await request(`/standalone-papers/${paperId}`,{method:'PATCH',body:{unitId:String(unit11._id),taskCodes:["P5"]}});
+        assert.equal(assigned.status,200,JSON.stringify(assigned.body));
+        assert.equal(assigned.body.paper.unitId,String(unit11._id));
+        assert.equal(assigned.body.paper.learningObjective,"Explain online selling");
+        assert.equal((await request(`/standalone-papers/${paperId}/publish`,{method:'POST'})).status,200);
+        // Isolated recovery date permits starting the fixture independent of today's timetable.
+        await Paper.updateOne({_id:paperId},{$set:{recoveryDate:"2020-01-01",targetDate:"2020-01-01"}});
+        const currentAccess={studentId:String(target._id),requesterId:String(target._id),paperId};
+        const started=await player.startStandalonePaperSession(currentAccess);
+        assert.equal(started.paper.unitId,String(unit11._id));
+        assert.equal(started.paper.unitNumber,11);
+        assert.equal(started.paper.learningObjective,"Explain online selling");
+        const submitted=await player.submitStandalonePaperSession({...currentAccess,sessionId:started.session.id});
+        const Result=require('../src/models/ResultPackage');
+        const result=await Result.findById(submitted.resultPackageId).lean();
+        assert.equal(result.meta.unitId,String(unit11._id));
+        assert.equal(result.meta.learningObjective,"Explain online selling");
+
+      });
     });
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));

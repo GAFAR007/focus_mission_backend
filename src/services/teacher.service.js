@@ -15,6 +15,7 @@
 const { missionDisplayName, missionName } = require("./missionNaming.service");
 const { normalizeQuestionImage, normalizeMissionPictures, assertPictureBudget } = require("./questionImage.service");
 const { normalizeLearningResourceUrl } = require("./essayContext.service");
+const { resolveReportUnit } = require("./criterionReport.service");
 const xpJourneyService = require("./xpJourney.service");
 const bcrypt = require("bcryptjs");
 const Block = require("../models/Block");
@@ -44,6 +45,7 @@ const {
   sortResultHistoryEntries,
 } = require("./result.service");
 const subjectCertificationService = require("./subjectCertification.service");
+const missionAttemptSummaryService = require("./missionAttemptSummary.service");
 const {
   extractTextFromUploadedSource,
 } = require("./sourceExtraction.service");
@@ -1671,7 +1673,7 @@ function countAssessmentDraftsByTaskCode(drafts) {
   return counts;
 }
 
-async function listAssessmentDraftCounts(teacherId, studentId, subjectId) {
+async function listAssessmentDraftCounts(teacherId, studentId, subjectId, unitId) {
   const normalizedStudentId = String(studentId || "").trim();
   const normalizedSubjectId = String(subjectId || "").trim();
 
@@ -1686,6 +1688,7 @@ async function listAssessmentDraftCounts(teacherId, studentId, subjectId) {
     createdBy: teacherId,
     studentId: normalizedStudentId,
     subjectId: normalizedSubjectId,
+    ...(unitId !== undefined ? {unitId:unitId || null} : {}),
     status: "draft",
     // WHY: Archived assessments intentionally remain in A/B allocation
     // history so hiding a draft cannot silently create a replacement identity.
@@ -1707,6 +1710,7 @@ async function resolveAssessmentDraftCreationMetadata({
   teacherId,
   studentId,
   subjectId,
+  unitId,
   draftFormat,
   questionCount,
   taskCodes,
@@ -1728,6 +1732,7 @@ async function resolveAssessmentDraftCreationMetadata({
     teacherId,
     studentId,
     subjectId,
+    unitId,
   );
   const blockedTaskCodes = normalizedTaskCodes.filter(
     (taskCode) =>
@@ -3076,6 +3081,27 @@ async function updateTimetableSlot({ teacherId, studentId, payload }) {
   return serializeTimetableEntry(saved);
 }
 
+async function getStudentMissionAttemptSummary({ teacherId, studentId, missionId }) {
+  const teacher = await assertTeacherOwnsStudent(teacherId, studentId);
+  const subjectIds = await resolveTeacherSubjectIdsForStudent({ teacher, teacherId, studentId });
+  if (!subjectIds.length) throw createError(403, "Teachers can only view attempts for their assigned subjects.");
+  // WHY: The existing pathway's teacher/student/subject boundary gates both
+  // unfinished and completed objective missions. Never trust the requested ID
+  // by itself, nor consult audit/result storage before authority is verified.
+  const mission = await Mission.findOne({
+    _id: missionId, studentId, subjectId: { $in: subjectIds },
+    manualResultOnly: { $ne: true }, isArchived: { $ne: true },
+    $or: [{ status: "published" }, { status: { $exists: false } }],
+  }).select("_id studentId subjectId unitId learningObjective taskCodes assignmentRootId draftFormat questions draftJson completedAt latestResultPackageId latestScoreTotal").lean();
+  if (!mission) throw createError(404, "Assigned mission not found.");
+  if (mission.draftFormat==="ESSAY_BUILDER") return missionAttemptSummaryService.getEssaySummaryForAuthorizedMission(mission);
+  if (mission.draftFormat==="THEORY") return missionAttemptSummaryService.getTheorySummaryForAuthorizedMission(mission);
+  if ((mission.draftFormat || "QUESTIONS") !== "QUESTIONS") {
+    throw createError(400, "Recorded question attempts are available for objective missions only.");
+  }
+  return missionAttemptSummaryService.getSummaryForAuthorizedMission(mission);
+}
+
 async function listStudentResults({
   teacherId,
   studentId,
@@ -3722,11 +3748,16 @@ async function generateMission(teacherId, payload) {
     subjectName: subject.name,
     taskCodes: normalizedTaskCodes,
   });
+  const learningSetup = await normalizeMissionLearningSetup({
+    subjectId: subject._id, studentId: student._id, teacherId,
+    unitId: payload.unitId, learningObjective: payload.learningObjective, taskCodes: normalizedTaskCodes,
+  });
   const assessmentCreationMetadata =
     await resolveAssessmentDraftCreationMetadata({
       teacherId,
       studentId: payload.studentId,
       subjectId: payload.subjectId,
+      unitId: learningSetup.unitId,
       draftFormat,
       questionCount,
       taskCodes: normalizedTaskCodes,
@@ -3765,6 +3796,7 @@ async function generateMission(teacherId, payload) {
   const mission = await Mission.create({
     studentId: student._id,
     subjectId: subject._id,
+    ...learningSetup,
     sessionType: payload.sessionType,
     title: missionDisplayName({
       title: assessmentCreationMetadata.title || payload.title,
@@ -3797,6 +3829,14 @@ async function generateMission(teacherId, payload) {
     createdBy: teacher._id,
   });
 
+  const shared = await normalizeMissionLearningSetup({
+    subjectId:subject._id, unitId:mission.unitId, learningObjective:mission.learningObjective,
+    taskCodes:mission.taskCodes, teacherId, studentId:student._id, persistCanonical:true,
+  });
+  if (mission.learningObjective !== shared.learningObjective) {
+    mission.learningObjective = shared.learningObjective;
+    await mission.save();
+  }
   const savedMission = await Mission.findById(mission._id)
     .populate("subjectId", "name icon color")
     .lean();
@@ -3847,6 +3887,10 @@ async function previewMission(teacherId, payload) {
     subjectName: subject.name,
     taskCodes: normalizedTaskCodes,
   });
+  const learningSetup = await normalizeMissionLearningSetup({
+    subjectId: subject._id, studentId: student._id, teacherId,
+    unitId: payload.unitId, learningObjective: payload.learningObjective, taskCodes: normalizedTaskCodes,
+  });
   const unitText = payload.unitText.trim();
   const draftBase = {
     title: payload.title.trim(),
@@ -3875,6 +3919,7 @@ async function previewMission(teacherId, payload) {
 
   return serializeMission({
     id: "",
+    ...learningSetup,
     title: missionDisplayName({
       title: payload.title, type: draftFormat, taskCodes: normalizedTaskCodes,
       questionCount: normalizedQuestions.length, subject: subject.name,
@@ -3997,10 +4042,44 @@ async function getStudentMissionPathway({
     missionCount: missions.length,
   });
 
+  const units = await Unit.find({subjectId:normalizedSubjectId}).lean();
+  const unitById = new Map(units.map(unit => [String(unit._id), unit]));
+  const curriculum = new Map(await Promise.all(units.map(async unit =>
+    [String(unit._id), await resolveReportUnit(normalizedSubjectId,unit._id)])));
+  const latestIds = missions.map(m=>m.latestResultPackageId).filter(Boolean);
+  const results = await ResultPackage.find({_id:{$in:latestIds},studentId,subjectId:normalizedSubjectId}).lean();
+  const resultsById = new Map(results.map(r=>[String(r._id),r]));
+  const evidenceByUnit = new Map();
+  for (const mission of missions) {
+    const key = String(mission.unitId || "");
+    if (!evidenceByUnit.has(key)) evidenceByUnit.set(key,[]);
+    if (!mission.latestResultPackageId || mission.evidenceCurrentExcluded) continue;
+    const evaluation = await subjectCertificationService.getMissionCertificationSummary({
+      mission,resultPackage:resultsById.get(String(mission.latestResultPackageId)),subject:mission.subjectId
+    });
+    evidenceByUnit.get(key).push(evaluation);
+  }
+  const pathwayCertifications = [];
+  for (const [unitId,evaluations] of evidenceByUnit) {
+    const parent = certifications[0];
+    if (!parent) continue;
+    const unitRows = subjectCertificationService.buildSubjectCertificationSummary({
+      settingsContext:{...parent, requiredTaskCodes:parent.requiredTaskCodes},
+      evaluations
+    });
+    pathwayCertifications.push({...parent,evidenceRows:unitRows.evidenceRows.map(row=>({...row,unitId}))});
+  }
   return {
     student: serializeUser(student),
-    missions: missions.map(serializeMission),
-    certifications,
+    missions: missions.map(mission => {
+      const key = String(mission.unitId || "");
+      const unit = unitById.get(key);
+      const canonical = mission.taskCodes?.length === 1
+        ? curriculum.get(key)?.criteria.find(c=>c.code===mission.taskCodes[0])?.canonicalObjective : "";
+      return {...serializeMission(mission),unitTitle:unit?.title||"", unitNumber:unit?.unitNumber??null,
+        learningObjective:canonical||mission.learningObjective||""};
+    }),
+    certifications:pathwayCertifications,
   };
 }
 
@@ -4014,13 +4093,13 @@ async function reuseMissionDraft(teacherId, missionId, payload) {
   const sourceMission = await Mission.findOne({
     _id: missionId,
     createdBy: teacherId,
-    status: "draft",
+    $or: [{status:"draft"},{status:"published"},{status:{$exists:false}}],
     isArchived: { $ne: true },
     manualResultOnly: { $ne: true },
   }).lean();
 
   if (!sourceMission) {
-    throw createError(404, "Reusable mission draft not found.");
+    throw createError(404, "Reusable mission not found.");
   }
 
   if (!targetStudentId) {
@@ -4035,6 +4114,11 @@ async function reuseMissionDraft(teacherId, missionId, payload) {
     throw createError(400, "Session type must be morning or afternoon.");
   }
 
+  // An assigned source belongs to the teacher's own caseload. Do not allow
+  // a formerly assigned learner's mission to be fetched through a guessed ID.
+  if (sourceMission.status !== "draft") {
+    await assertTeacherOwnsStudent(teacherId, sourceMission.studentId);
+  }
   // WHY: Reuse must never broaden roster access; both the source creator and
   // target learner stay inside the existing teacher assignment boundary.
   await assertTeacherOwnsStudent(teacherId, targetStudentId);
@@ -4074,7 +4158,7 @@ async function reuseMissionDraft(teacherId, missionId, payload) {
     // the same learner and timetable slot.
     throw createError(
       409,
-      "This draft has already been reused for that student and lesson slot.",
+      "This mission has already been reused for that student and lesson slot.",
     );
   }
 
@@ -4088,6 +4172,7 @@ async function reuseMissionDraft(teacherId, missionId, payload) {
       teacherId,
       studentId: targetStudentId,
       subjectId,
+      unitId: sourceMission.unitId || null,
       draftFormat,
       questionCount: sourceQuestions.length,
       taskCodes: normalizedTaskCodes,
@@ -4117,6 +4202,7 @@ async function reuseMissionDraft(teacherId, missionId, payload) {
       studentId: targetStudentId,
       subjectId,
       unitId: sourceMission.unitId || null,
+      learningObjective: sourceMission.learningObjective || "",
       sessionType,
       title: assessmentCreationMetadata.title || missionName(sourceMission, namingSubject?.name || ""),
       teacherNote: sourceMission.teacherNote,
@@ -4176,7 +4262,7 @@ async function reuseMissionDraft(teacherId, missionId, payload) {
     if (Number(error?.code) === 11000) {
       throw createError(
         409,
-        "This draft has already been reused for that student and lesson slot.",
+        "This mission has already been reused for that student and lesson slot.",
       );
     }
     throw error;
@@ -4252,6 +4338,40 @@ async function listRecentMissions(teacherId, studentId) {
   );
 
   return missions.map(serializeMission);
+}
+
+// A saved unit is a school-scoped curriculum record, never inferred from a P/M/D code.
+async function normalizeMissionLearningSetup({ subjectId, unitId, learningObjective, taskCodes, teacherId, studentId, persistCanonical = false }) {
+  const id = String(unitId || "").trim();
+  if (learningObjective != null && typeof learningObjective !== "string") {
+    throw createError(400, "Learning objective must be text.");
+  }
+  let objective = String(learningObjective || "").trim();
+  if (objective.length > 5000) throw createError(400, "Learning objective must be at most 5000 characters.");
+  if (id) {
+    const unit = await resolveReportUnit(subjectId, id, null, { teacherId, studentId });
+    if (!unit) throw createError(400, "Choose a saved unit for this subject.");
+    const configured = new Set(unit.criteria.map(item => item.code));
+    if (configured.size && (taskCodes || []).some(code => !configured.has(code))) {
+      throw createError(400, "Choose Task Focus criteria from the selected unit.");
+    }
+    if ((taskCodes || []).length === 1) {
+      const code = taskCodes[0];
+      const canonical = unit.criteria.find(item => item.code === code)?.canonicalObjective || "";
+      if (canonical) {
+        // An existing criterion has one shared objective, not a new one per format.
+        objective = canonical;
+      } else if (objective && persistCanonical && configured.has(code)) {
+        const field = `reportLearningObjectives.${code}`;
+        // Only establish missing wording; a concurrent save cannot overwrite it.
+        await Unit.updateOne({_id:id, subjectId, $or:[{[field]:{$exists:false}},{[field]:""}]},
+          {$set:{[field]:objective}});
+        const refreshed = await resolveReportUnit(subjectId,id);
+        objective = refreshed?.criteria.find(item => item.code === code)?.canonicalObjective || objective;
+      }
+    }
+  }
+  return { unitId: id || null, learningObjective: objective };
 }
 
 async function updateMission(teacherId, missionId, payload) {
@@ -4354,6 +4474,24 @@ async function updateMission(teacherId, missionId, payload) {
       taskCodes: normalizedTaskCodes,
       existingAssignedAt: mission.taskFocusAssignedAt,
     });
+  }
+
+  if (payload.unitId !== undefined || payload.learningObjective !== undefined ||
+      (mission.unitId && payload.taskCodes !== undefined)) {
+    const setup = await normalizeMissionLearningSetup({
+      subjectId: mission.subjectId, studentId: mission.studentId, teacherId,
+      unitId: payload.unitId === undefined ? mission.unitId : payload.unitId,
+      learningObjective: payload.learningObjective === undefined ? mission.learningObjective : payload.learningObjective,
+      taskCodes: mission.taskCodes,
+    });
+    const changesContext = String(mission.unitId || "") !== String(setup.unitId || "") ||
+      String(mission.learningObjective || "") !== setup.learningObjective;
+    if (changesContext && (mission.startedAt || mission.completedAt || mission.latestResultPackageId ||
+       Number(mission.latestScoreTotal || 0) > 0)) {
+      throw createError(409, "This mission already contains student work. Keep its original unit and objective.");
+    }
+    mission.unitId = setup.unitId;
+    mission.learningObjective = setup.learningObjective;
   }
 
   if (payload.xpReward !== undefined) {
@@ -4486,6 +4624,13 @@ async function updateMission(teacherId, missionId, payload) {
   const namingSubject = await Subject.findById(mission.subjectId).select("name").lean();
   mission.title = missionName(mission, namingSubject?.name || "");
 
+  if (!mission.startedAt && !mission.completedAt && !mission.latestResultPackageId && !Number(mission.latestScoreTotal || 0)) {
+    const shared = await normalizeMissionLearningSetup({
+      subjectId:mission.subjectId, unitId:mission.unitId, learningObjective:mission.learningObjective,
+      taskCodes:mission.taskCodes, teacherId, studentId:mission.studentId, persistCanonical:true,
+    });
+    mission.learningObjective = shared.learningObjective;
+  }
   await mission.save();
 
   const savedMission = await Mission.findById(mission._id)
@@ -4691,6 +4836,7 @@ module.exports = {
   assertNewBusinessTaskFocus,
   resolveTaskFocusAssignedAt,
   listRecentMissions,
+  getStudentMissionAttemptSummary,
   updateMission,
   archiveMission,
   deleteMission,

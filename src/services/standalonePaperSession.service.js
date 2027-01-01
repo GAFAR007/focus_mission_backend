@@ -15,6 +15,7 @@ const mongoose = require("mongoose");
 const ResultPackage = require("../models/ResultPackage");
 const SessionLog = require("../models/SessionLog");
 const StandalonePaper = require("../models/StandalonePaper");
+const Unit = require("../models/Unit");
 const StandalonePaperSession = require("../models/StandalonePaperSession");
 const Subject = require("../models/Subject");
 const Timetable = require("../models/Timetable");
@@ -230,6 +231,42 @@ function serializeIntegrityEvents(events) {
   }));
 }
 
+// Freeze ordering and answer-key mapping at sitting start. Resume always reads
+// the original snapshot, even if a teacher later edits the source draft.
+function sittingPaper(session,paper) {
+  const original = session?.paperSnapshot;
+  return original ? {...original, subjectId:paper?.subjectId || original.subjectId,
+    allowExitAndResume:paper?.allowExitAndResume === true} : paper;
+}
+function buildPaperSnapshot(paper, randomInt = require("node:crypto").randomInt) {
+  const copy = JSON.parse(JSON.stringify(paper));
+  if (!["practice","formal"].includes(copy.paperMode)) return copy;
+  const shuffle = items => {
+    for(let i=items.length-1;i>0;i--) {const j=randomInt(i+1);[items[i],items[j]]=[items[j],items[i]];}
+    return items;
+  };
+  copy.items = (copy.items || []).map((item,index)=>{
+    const order=(item.options||[]).map((_,i)=>i);
+    if(copy.shuffleOptions && item.itemType==="OBJECTIVE") shuffle(order);
+    return {...item,originalItemIndex:index,originalOptionOrder:order,
+      options:order.map(i=>item.options[i]),
+      correctIndex:item.itemType==="OBJECTIVE"?order.indexOf(item.correctIndex):item.correctIndex};
+  });
+  if(copy.shuffleQuestions) shuffle(copy.items);
+  return copy;
+}
+function formalCanNavigate(session, target) {
+  const current = Number(session.currentItemIndex || 0);
+  if (target===current) return true;
+  const responses=session.responses||[];
+  const from=responses[current], to=responses[target];
+  if (!to || !from || (!isResponseAnswered(from) && !from.flagged)) return false;
+  if (isResponseAnswered(to)) return false;
+  if(to.flagged) return true;
+  const furthest=responses.reduce((max,r,i)=>isResponseAnswered(r)||r.flagged?Math.max(max,i):max,current);
+  return target===furthest+1;
+}
+
 function objectiveAnswerCorrectness(response, paper) {
   const item = paper?.items?.[Number(response?.itemIndex)];
   const selected = Number(response?.selectedOptionIndex ?? -1);
@@ -239,11 +276,14 @@ function objectiveAnswerCorrectness(response, paper) {
   return selected === correct;
 }
 
-function serializeSessionSummary(session, paper = null) {
+function serializeSessionSummary(session, paper = null, {teacher=false} = {}) {
   if (!session) {
     return null;
   }
 
+  paper = sittingPaper(session,paper);
+  const mode = paper?.paperMode || "legacy";
+  const showFeedback = mode !== "formal" || ["submitted","time_expired"].includes(session.status) || teacher;
   const responses = Array.isArray(session.responses) ? session.responses : [];
   const answeredCount = responses.filter(isResponseAnswered).length;
   return {
@@ -279,7 +319,11 @@ function serializeSessionSummary(session, paper = null) {
       selectedOptionIndex: Number(response?.selectedOptionIndex ?? -1),
       // WHY: The owner requires immediate objective feedback in Tests and Exams.
       // Grade only the saved selection; never expose the answer key or grade theory.
-      isCorrect: objectiveAnswerCorrectness(response, paper),
+      isCorrect: showFeedback ? objectiveAnswerCorrectness(response, paper) : null,
+      practiceCorrectIndex: mode==="practice" && isResponseAnswered(response) && response.itemType==="OBJECTIVE"
+        ? paper?.items?.[response.itemIndex]?.correctIndex ?? null : null,
+      ...(teacher ? {practiceAttempts:response.practiceAttempts || []} : {}),
+
       textAnswer: String(response?.textAnswer || "").trim(),
       flagged: response?.flagged == true,
       answeredAt: response?.answeredAt
@@ -308,11 +352,19 @@ function serializeStudentPaper(paper) {
 
   return {
     id: String(paper?._id || paper?.id || "").trim(),
+    paperMode: String(paper?.paperMode || "legacy"),
+    unitId: String(paper?.unitId?._id||paper?.unitId||""),
+    unitTitle: String(paper?.unitId?.title||""),
+    unitNumber: paper?.unitId?.unitNumber??null,
+    taskCodes: paper?.taskCodes||[],
+    learningObjective: String(paper?.learningObjective||""),
     paperKind: String(paper?.paperKind || "").trim(),
     sessionType: String(paper?.sessionType || "").trim(),
     title: String(paper?.title || "").trim(),
     teacherNote: String(paper?.teacherNote || "").trim(),
-    sourceUnitText: String(paper?.sourceUnitText || "").trim(),
+    // Imported source often contains the teacher answer key. New formal
+    // sittings receive only the intentionally authored question guidance.
+    sourceUnitText: paper?.paperMode==="formal" ? "" : String(paper?.sourceUnitText || "").trim(),
     targetDate: String(paper?.targetDate || "").trim(),
     durationMinutes: Number(paper?.durationMinutes || 0),
     allowExitAndResume: paper?.allowExitAndResume === true,
@@ -406,7 +458,7 @@ async function assertStudentOwnsPaper({
   paperId,
 }) {
   const paper = await StandalonePaper.findById(paperId)
-    .populate("subjectId", "name icon color")
+    .populate("subjectId", "name icon color").populate("unitId","title unitNumber")
     .lean();
   if (!paper) {
     throw createError(404, "Standalone paper not found.");
@@ -548,12 +600,15 @@ function buildQuestionEvidenceRows({
       finalScorePercentSum += itemScorePercent;
       questions.push({
         itemType,
+        originalItemIndex: item.originalItemIndex ?? index,
+        practiceAttempts: response.practiceAttempts || [],
         imageDataUrl: item.imageDataUrl || "",
         imageDescription: item.imageDescription || "",
         questionText: String(item?.prompt || "").trim(),
         learnFirst: String(item?.learningText || "").trim(),
         explanation: String(item?.explanation || "").trim(),
         attempted,
+        answeredAt: response.answeredAt || null,
         correctness,
         selectedOptionLetter: toOptionLetter(selectedIndex),
         selectedAnswer:
@@ -600,6 +655,7 @@ function buildQuestionEvidenceRows({
         learnFirst: String(item?.learningText || "").trim(),
         explanation: String(item?.explanation || "").trim(),
         attempted,
+        answeredAt: response.answeredAt || null,
         correctness,
         studentAnswer,
         expectedAnswer: String(item?.expectedAnswer || "").trim(),
@@ -633,6 +689,7 @@ function buildQuestionEvidenceRows({
       learnFirst: String(item?.learningText || "").trim(),
       explanation: String(item?.explanation || "").trim(),
       attempted,
+      answeredAt: response.answeredAt || null,
       studentAnswer,
       expectedAnswer: String(item?.expectedAnswer || "").trim(),
       minimumWordCount: Number(item?.minWordCount || 0),
@@ -681,6 +738,7 @@ async function storeResultPackageForSession({
   student,
   subject,
   scoring,
+  teacherMarkedAt = null,
 }) {
   const submitTime = session.submittedAt || new Date();
   const durationSeconds = Math.max(
@@ -690,6 +748,7 @@ async function storeResultPackageForSession({
   const evidence = {
     format: "STANDALONE_PAPER",
     paperId: String(paper._id || ""),
+    paperMode: String(session.paperSnapshot?.paperMode || paper.paperMode || "legacy"),
     paperKind: String(paper.paperKind || "").trim(),
     sessionType: String(paper.sessionType || "").trim(),
     targetDate: String(paper.targetDate || "").trim(),
@@ -698,6 +757,7 @@ async function storeResultPackageForSession({
     warningCount: Number(session.warningCount || 0),
     submittedReason: String(session.submittedReason || "").trim(),
     reviewStatus: scoring.reviewStatus,
+    markedAt: scoring.reviewStatus === "scored" ? (teacherMarkedAt || (scoring.theoryCount === 0 ? submitTime : null)) : null,
     averageTeacherScorePercent: scoring.theoryAveragePercent,
     overallScorePercent: scoring.overallScorePercent,
     questionsAnsweredCount: scoring.answeredCount,
@@ -707,14 +767,19 @@ async function storeResultPackageForSession({
     questions: scoring.questions,
   };
 
+  const frozen = session.paperSnapshot || paper;
   const meta = {
+    unitId:String(frozen.unitId?._id||frozen.unitId||""),
+    unitTitle:String(frozen.unitId?.title||""),
+    unitNumber:frozen.unitId?.unitNumber??null,
+    learningObjective:String(frozen.learningObjective||""),
     studentName: String(student?.name || "").trim(),
     studentId: String(student?._id || student?.id || "").trim(),
     teacherId: String(paper.teacherId || "").trim(),
     missionId: "",
     missionTitle: String(paper.title || "").trim(),
     subject: String(subject?.name || "").trim(),
-    taskCodes: [String(paper.paperKind || "").trim()],
+    taskCodes: frozen.taskCodes?.length ? frozen.taskCodes : [String(paper.paperKind || "").trim()],
     assignedDate: String(paper.targetDate || "").trim(),
     startTime: session.startedAt,
     submitTime,
@@ -979,7 +1044,7 @@ async function startStandalonePaperSession({
       paper,
     });
     return {
-      paper: serializeStudentPaper(paper),
+      paper: serializeStudentPaper(sittingPaper(fresh.session,paper)),
       session: serializeSessionSummary(fresh.session, paper),
     };
   }
@@ -992,7 +1057,7 @@ async function startStandalonePaperSession({
       ? new Date(now.getTime() + durationMinutes * 60 * 1000)
       : null;
   const session = await StandalonePaperSession.create({
-    paperSnapshot: JSON.parse(JSON.stringify(paper)),
+    paperSnapshot: buildPaperSnapshot(paper),
     paperId: paper._id,
     teacherId: paper.teacherId,
     studentId: paper.studentId,
@@ -1026,7 +1091,7 @@ async function startStandalonePaperSession({
   });
 
   return {
-    paper: serializeStudentPaper(paper),
+    paper: serializeStudentPaper(sittingPaper(session,paper)),
     session: serializeSessionSummary(session, paper),
   };
 }
@@ -1049,7 +1114,7 @@ async function getStandalonePaperSessionForStudent({
   });
   await resolveFreshSessionState({ session, paper });
   return {
-    paper: serializeStudentPaper(paper),
+    paper: serializeStudentPaper(sittingPaper(session,paper)),
     session: serializeSessionSummary(session, paper),
   };
 }
@@ -1075,16 +1140,18 @@ async function saveStandalonePaperSessionProgress({
 
   if (String(session.status || "").trim() !== "active") {
     return {
-      paper: serializeStudentPaper(paper),
+      paper: serializeStudentPaper(sittingPaper(session,paper)),
       session: serializeSessionSummary(session, paper),
     };
   }
 
+  const frozen = sittingPaper(session,paper);
+  const mode = frozen.paperMode || "legacy";
   const itemIndex = Number(payload?.itemIndex);
   if (
     !Number.isInteger(itemIndex) ||
     itemIndex < 0 ||
-    itemIndex >= (Array.isArray(paper.items) ? paper.items.length : 0)
+    itemIndex >= (Array.isArray(frozen.items) ? frozen.items.length : 0)
   ) {
     throw createError(400, "itemIndex is out of range for this paper.");
   }
@@ -1096,7 +1163,15 @@ async function saveStandalonePaperSessionProgress({
     throw createError(404, "Response entry not found for this paper item.");
   }
 
-  const item = paper.items[itemIndex];
+  if(mode==="formal") {
+    const current=Number(session.currentItemIndex || 0);
+    const target=Number(payload.currentItemIndex ?? current);
+    if(target!==itemIndex || !formalCanNavigate(session,target)) throw createError(409,"Only the current or an unanswered flagged question may be opened.");
+    if(itemIndex!==current && isResponseAnswered(response)) throw createError(409,"This answer is locked.");
+    // Navigation may only enter an unanswered item, not use the request to answer it.
+    if(target!==current && (Number(payload.selectedOptionIndex ?? -1)>=0 || String(payload.textAnswer||"").trim())) throw createError(409,"Open the question before answering.");
+  }
+  const item = frozen.items[itemIndex];
   const itemType = String(item?.itemType || "").trim().toUpperCase();
   if (itemType === "OBJECTIVE") {
     const selectedOptionIndex =
@@ -1113,6 +1188,16 @@ async function saveStandalonePaperSessionProgress({
         "selectedOptionIndex must be between 0 and 3.",
       );
     }
+    if(mode==="formal" && isResponseAnswered(response) &&
+       (selectedOptionIndex!==response.selectedOptionIndex || payload.flagged===true)) throw createError(409,"This answer is locked.");
+    if(mode==="practice" && selectedOptionIndex>=0 &&
+       (selectedOptionIndex!==response.selectedOptionIndex || !response.practiceAttempts?.length)) {
+      const history=response.practiceAttempts || [];
+      if(history.length>=1000) throw createError(409,"Attempt limit reached for this question.");
+      history.push({selectedOptionIndex,originalOptionIndex:item.originalOptionOrder?.[selectedOptionIndex]??selectedOptionIndex,
+        correct:selectedOptionIndex===item.correctIndex,answeredAt:getNow()});
+      response.practiceAttempts=history;
+    }
     response.selectedOptionIndex = selectedOptionIndex;
     response.textAnswer = "";
   } else {
@@ -1120,14 +1205,14 @@ async function saveStandalonePaperSessionProgress({
     response.selectedOptionIndex = -1;
   }
 
-  response.flagged = payload?.flagged == true;
-  response.answeredAt = isResponseAnswered({
+  response.flagged = mode==="formal" && isResponseAnswered(response) ? false : payload?.flagged == true;
+  response.answeredAt = (mode==="formal" && itemType==="OBJECTIVE" && response.answeredAt) || (isResponseAnswered({
     itemType,
     selectedOptionIndex: response.selectedOptionIndex,
     textAnswer: response.textAnswer,
   })
     ? getNow()
-    : null;
+    : null);
 
   if (
     payload?.currentItemIndex !== undefined &&
@@ -1137,7 +1222,7 @@ async function saveStandalonePaperSessionProgress({
     if (
       Number.isInteger(currentItemIndex) &&
       currentItemIndex >= 0 &&
-      currentItemIndex < paper.items.length
+      currentItemIndex < frozen.items.length
     ) {
       session.currentItemIndex = currentItemIndex;
     }
@@ -1145,10 +1230,21 @@ async function saveStandalonePaperSessionProgress({
 
   session.answeredCount = session.responses.filter(isResponseAnswered).length;
   session.lastHeartbeatAt = getNow();
+  // Use an atomic revision guard so overlapping browser/API requests cannot
+  // overwrite the first accepted Formal answer or lose Practice history.
+  if(mode!=="legacy") {
+    const updated=await StandalonePaperSession.findOneAndUpdate(
+      {_id:session._id,status:"active",__v:session.__v},
+      {$set:{responses:session.responses,currentItemIndex:session.currentItemIndex,
+        answeredCount:session.answeredCount,lastHeartbeatAt:session.lastHeartbeatAt},$inc:{__v:1}},
+      {new:true,runValidators:true});
+    if(!updated) throw createError(409,"The sitting changed. Reload the saved answer before continuing.");
+    return {paper:serializeStudentPaper(sittingPaper(updated,paper)),session:serializeSessionSummary(updated,paper)};
+  }
   await session.save();
 
   return {
-    paper: serializeStudentPaper(paper),
+    paper: serializeStudentPaper(sittingPaper(session,paper)),
     session: serializeSessionSummary(session, paper),
   };
 }
@@ -1174,7 +1270,7 @@ async function recordStandalonePaperHeartbeat({
     await session.save();
   }
   return {
-    paper: serializeStudentPaper(paper),
+    paper: serializeStudentPaper(sittingPaper(session,paper)),
     session: serializeSessionSummary(session, paper),
   };
 }
@@ -1200,7 +1296,7 @@ async function recordStandalonePaperIntegrityEvent({
 
   if (String(session.status || "").trim() !== "active") {
     return {
-      paper: serializeStudentPaper(paper),
+      paper: serializeStudentPaper(sittingPaper(session,paper)),
       session: serializeSessionSummary(session, paper),
       message: "This paper is no longer active.",
     };
@@ -1247,7 +1343,7 @@ async function recordStandalonePaperIntegrityEvent({
   await session.save();
 
   return {
-    paper: serializeStudentPaper(paper),
+    paper: serializeStudentPaper(sittingPaper(session,paper)),
     session: serializeSessionSummary(session, paper),
     message,
   };
@@ -1274,7 +1370,7 @@ async function submitStandalonePaperSession({
     submitReason: "manual_submit",
   });
   return {
-    paper: serializeStudentPaper(submitted.paper),
+    paper: serializeStudentPaper(sittingPaper(submitted.session,submitted.paper)),
     session: serializeSessionSummary(submitted.session, submitted.paper),
     resultPackageId: String(submitted.resultPackageId || "").trim(),
   };
@@ -1302,6 +1398,11 @@ async function publishStandalonePaper({
     throw createError(400, "Exam papers must have a timer before publishing.");
   }
 
+  if (paper.paperMode && paper.paperMode!=="legacy" && !paper.unitId) {
+    const subjectId=paper.subjectId?._id || paper.subjectId;
+    const unitAvailable=await Unit.exists({subjectId,$or:[{isActive:{$ne:false}},{unitNumber:{$gte:1},"reportTaskCodes.0":{$exists:true}}]});
+    if(unitAvailable) throw createError(400,"Select an existing unit before publishing this Test or Exam.");
+  }
   paper.status = "published";
   paper.publishedAt = getNow();
   await paper.save();
@@ -1346,7 +1447,7 @@ async function unpublishStandalonePaper({
 async function getLatestStandalonePaperSessionForTeacher({ teacherId, paperId }) {
   const { loadDelivery } = require('./standalonePaperResult.service');
   const { session, paper } = await loadDelivery({ teacherId, paperId });
-  return session ? serializeSessionSummary(session, session.paperSnapshot || paper) : null;
+  return session ? serializeSessionSummary(session, session.paperSnapshot || paper, {teacher:true}) : null;
 }
 
 async function reinstateStandalonePaper({ teacherId, paperId }) {
@@ -1525,6 +1626,7 @@ async function scoreStandalonePaperSession({
     student,
     subject,
     scoring,
+    teacherMarkedAt: getNow(),
   });
   session.reviewStatus = "scored";
   await session.save();

@@ -22,6 +22,7 @@ const ResultScreenshot = require("../models/ResultScreenshot");
 const SessionLog = require("../models/SessionLog");
 const SendLog = require("../models/SendLog");
 const Subject = require("../models/Subject");
+const { resolveReportUnit } = require("./criterionReport.service");
 const Timetable = require("../models/Timetable");
 const User = require("../models/User");
 const questionEvidenceService = require("./questionEvidence.service");
@@ -576,6 +577,12 @@ function serializeStandalonePaperResultHistoryEntry(resultPackage) {
     : null;
 
   return {
+    unitId: String(resultPackage?.meta?.unitId || ""),
+    unitTitle: String(resultPackage?.meta?.unitTitle || ""),
+    unitNumber: resultPackage?.meta?.unitNumber ?? null,
+    learningObjective: String(resultPackage?.meta?.learningObjective || ""),
+    paperMode: String(resultPackage?.evidence?.paperMode || ""),
+    isStandalonePaper: resultPackage?.evidence?.format === "STANDALONE_PAPER",
     id: String(resultPackage?._id || resultPackage?.id || "").trim(),
     resultPackageId: String(resultPackage?._id || resultPackage?.id || "").trim(),
     resultKind: RESULT_KIND_PAPER_ASSESSMENT,
@@ -777,6 +784,7 @@ function buildQuestionEvidence({
   questionResponses,
 }) {
   const selectedByIndex = new Map();
+  const answeredAtByIndex = new Map();
   for (const response of (
     Array.isArray(questionResponses)
   ) ?
@@ -793,6 +801,7 @@ function buildQuestionEvidence({
       questionIndex >= 0 &&
       Number.isInteger(selectedIndex)
     ) {
+      if (response?.answeredAt) answeredAtByIndex.set(questionIndex,response.answeredAt);
       selectedByIndex.set(
         questionIndex,
         selectedIndex,
@@ -874,6 +883,7 @@ function buildQuestionEvidence({
           correctAnswer,
           remainingOptions,
           correctness,
+          answeredAt: answeredAtByIndex.get(index) || null,
           maxPoints,
           pointsEarned,
           attempted:
@@ -1634,6 +1644,21 @@ function serializeSendLog(sendLog) {
   };
 }
 
+async function missionCurriculum(mission) {
+  const unitId = String(mission?.unitId || "");
+  const subjectId = mission?.subjectId?._id || mission?.subjectId;
+  const unit = unitId && subjectId ? await resolveReportUnit(subjectId, unitId).catch(error => {
+    if (error.statusCode === 404) return null;
+    throw error;
+  }) : null;
+  return {
+    unitId: unit ? unitId : "",
+    unitTitle: String(unit?.title || ""),
+    unitNumber: unit?.unitNumber ?? null,
+    learningObjective: String(mission?.learningObjective || ((mission?.taskCodes || []).length === 1 ? unit?.criteria.find(c => c.code === mission.taskCodes[0])?.canonicalObjective : "") || "").trim(),
+  };
+}
+
 function serializeResultPackage(
   resultPackage,
   sendLogs = [],
@@ -1709,6 +1734,7 @@ async function serializeResultPackageWithCertification(
   sendLogs = [],
 ) {
   let certification = null;
+  let curriculum = {};
   const questionEvidenceFiles = resultPackage?._id
     ? await questionEvidenceService.questionEvidenceForResultPackage(
         resultPackage._id,
@@ -1732,6 +1758,8 @@ async function serializeResultPackageWithCertification(
       .lean();
 
     if (mission) {
+      // Legacy results may recover exact linked mission context, never a guessed unit.
+      curriculum = await missionCurriculum(mission);
       resolvedResultKind = resolveStoredResultKind({
         storedResultKind: resolvedResultKind,
         mission,
@@ -1755,6 +1783,7 @@ async function serializeResultPackageWithCertification(
     {
       ...resultPackage,
       resultKind: resolvedResultKind || RESULT_KIND_MISSION,
+      meta: { ...curriculum, ...resultPackage.meta },
       certification,
       evidence: {
         ...(resultPackage?.evidence || {}),
@@ -2015,6 +2044,8 @@ function buildFullResultReportText({
     `${sourceLabel}: ${resultMissionName(resultPackage)}`,
     `${sourceLabel} ID: ${String(meta.missionId || "").trim()}`,
     `Subject: ${String(meta.subject || "").trim()}`,
+    ...(meta.unitTitle ? [`Unit: ${meta.unitTitle}`] : []),
+    ...(meta.learningObjective ? [`Learning objective: ${meta.learningObjective}`] : []),
     `Task Codes: ${Array.isArray(meta.taskCodes) ? meta.taskCodes.join(", ") : ""}`,
     `Assigned Date: ${String(meta.assignedDate || "").trim()}`,
     `Start Time: ${meta.startTime ? new Date(meta.startTime).toISOString() : ""}`,
@@ -3528,6 +3559,7 @@ async function createResultPackageForCompletion({
           : mission.subjectId,
         missionType,
         meta: {
+          ...await missionCurriculum(mission),
           studentName: String(
             student?.name || "",
           ).trim(),
@@ -3800,6 +3832,7 @@ async function ensureResultPackageForMission({
         : mission.subjectId,
       missionType,
       meta: {
+        ...await missionCurriculum(mission),
         studentName: String(
           student?.name || "",
         ).trim(),
@@ -4072,6 +4105,7 @@ async function createManualResultPackageFromUpload({
         : mission.subjectId,
       missionType,
       meta: {
+        ...await missionCurriculum(mission),
         studentName: String(
           student?.name || "",
         ).trim(),

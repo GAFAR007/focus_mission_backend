@@ -75,6 +75,8 @@ const standalonePaperResponseSchema = new mongoose.Schema(
       max: 3,
       default: -1,
     },
+    // Saved attempts are independent of the final selected option.
+    practiceAttempts: {type:[{_id:false, selectedOptionIndex:Number, originalOptionIndex:Number, correct:Boolean, answeredAt:Date}], default:[]},
     textAnswer: {
       type: String,
       default: "",

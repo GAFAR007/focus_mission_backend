@@ -147,6 +147,8 @@ const standalonePaperSchema = new mongoose.Schema(
     // WHY: A standalone paper already belongs to one learner. Its optional
     // curriculum link must not reassign shared units or historical evidence.
     unitId: { type: mongoose.Schema.Types.ObjectId, ref: "Unit", default: null },
+    taskCodes: {type:[String],default:[]},
+    learningObjective: {type:String,default:"",trim:true},
     // WHY: Reuse creates independent learner evidence while retaining the exact
     // teacher-owned source revision for audit, without copying sitting history.
     reusedFromPaperId: { type: mongoose.Schema.Types.ObjectId, ref: "StandalonePaper", default: null },
@@ -161,6 +163,10 @@ const standalonePaperSchema = new mongoose.Schema(
       }],
       default: [],
     },
+    // Existing published papers retain legacy feedback until a teacher explicitly selects a mode.
+    paperMode: {type:String,enum:["legacy","practice","formal"],default:"legacy"},
+    shuffleQuestions: {type:Boolean,default:false},
+    shuffleOptions: {type:Boolean,default:false},
     paperKind: {
       type: String,
       enum: ["TEST", "EXAM"],

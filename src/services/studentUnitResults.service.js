@@ -50,7 +50,12 @@ function savedUnitResults({units, criteria, progress, missions, results, papers,
       const status = state === 'approved' || passed.has(code) ? 'passed'
         : state === 'submitted' || row?.status === 'pending_review' ? 'pending_review'
         : state && state !== 'learning_required' || started || (row && row.status !== 'not_started') ? 'in_progress' : 'not_started';
-      return {code, status};
+      return {code, status,
+        learningObjectives: [...new Set([
+          ...assigned.map(m => String(m.learningObjective || "").trim()),
+          String(criterion?.description || unit.reportLearningObjectives?.[code] || "").trim(),
+        ].filter(Boolean))]};
+
     });
     const currentPowerpointResults = scopedResults.filter(r => {
       const m = missionById.get(id(r.missionId));
@@ -83,7 +88,7 @@ async function getOwnUnitResults({studentId, subjectId}) {
   if (!student || !subject || (!timetable && !missions.length && !results.length)) throw fail(404,'Subject not available.');
   const [units,criteria,progress,papers,sessions] = await Promise.all([
     Unit.find({subjectId}).sort({baseOrder:1,title:1}).lean(),
-    Criterion.find({subjectId}).select('title unitId').lean(),
+    Criterion.find({subjectId}).select('title description unitId').lean(),
     StudentProgress.find({studentId,subjectId}).select('unitId criterionId criterionState').lean(),
     StandalonePaper.find({studentId,subjectId}).select('unitId').lean(),
     StandalonePaperSession.find({studentId,resultPackageId:{$in:results.map(r=>r._id)}}).select('paperId resultPackageId').lean(),

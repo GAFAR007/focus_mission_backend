@@ -32,7 +32,7 @@ const auditLogSchema = new mongoose.Schema(
       ref: "Criterion",
       // WHY: Mission retries can be timetable work without a criterion record;
       // existing criterion progression events still require their criterion.
-      required: function () { return this.type !== "mission_retry_required"; },
+      required: function () { return !["mission_retry_required", "essay_choice_incorrect"].includes(this.type); },
       default: null,
       index: true,
     },
@@ -41,6 +41,7 @@ const auditLogSchema = new mongoose.Schema(
       enum: [
         "criterion_submitted",
         "mission_retry_required",
+        "essay_choice_incorrect",
         "learning_check_reset",
         "criterion_approved",
         "revision_requested",
@@ -68,5 +69,12 @@ const auditLogSchema = new mongoose.Schema(
 auditLogSchema.index({ studentId: 1, criterionId: 1, createdAt: -1 });
 
 require("../utils/schoolScope").schoolScopedSchema(auditLogSchema);
+// WHY: New clients retry a stopped-answer request after uncertain network
+// delivery. One stable key per school/student/mission must produce one audit,
+// while historical or genuine separate attempts retain distinct records.
+auditLogSchema.index({ schoolId: 1, studentId: 1, "metadata.missionId": 1, "metadata.clientAttemptId": 1 }, {
+  unique: true, name: "unique_objective_retry_attempt_key",
+  partialFilterExpression: { type: "mission_retry_required", "metadata.clientAttemptId": { $type: "string" } },
+});
 
 module.exports = mongoose.model("AuditLog", auditLogSchema);

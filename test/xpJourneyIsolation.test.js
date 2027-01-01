@@ -60,6 +60,23 @@ test('school migration, award idempotency, privacy and HTTP isolation', { skip: 
       await assert.rejects(User.find({}), /school context/);
       await assert.rejects(new User({ name: 'No scope', email: 'no@example.invalid', passwordHash, role: 'student' }).save(), /school context/);
     });
+    await t.test('avatar changes follow authorized self and staff views, not masked peers', async () => {
+      await runInSchool(a._id, async () => {
+        const auth = require('../src/services/auth.service');
+        const first = 'https://example.invalid/avatar-a.png';
+        const second = 'https://example.invalid/avatar-b.png';
+        await auth.updateAvatar(studentA._id, { avatar: first, avatarSeed: 'A' });
+        assert.equal((await xp.leaderboard({userId: studentA._id})).entries.find(row => row.isYou).avatar, first);
+        assert.ok((await xp.leaderboard({userId: staff._id})).entries.some(row => row.name === 'Ava Morgan' && row.avatar === first));
+        await auth.updateAvatar(studentA._id, { avatar: second, avatarSeed: 'B' });
+        assert.equal((await xp.leaderboard({userId: studentA._id})).entries.find(row => row.isYou).avatar, second);
+        assert.ok((await xp.leaderboard({userId: staff._id})).entries.some(row => row.name === 'Ava Morgan' && row.avatar === second));
+        assert.ok((await xp.leaderboard({userId: legacyId})).entries.every(row => row.name !== 'Ava M.' || !('avatar' in row)));
+      });
+      await runInSchool(b._id, async () => {
+        assert.ok(!(await xp.leaderboard({userId: studentB._id})).entries.some(row => row.avatar === 'https://example.invalid/avatar-b.png'));
+      });
+    });
     await t.test('all boundaries are persistent, uncapped and awarded once', async () => {
       await runInSchool(a._id, async () => {
         for (const threshold of xp.MILESTONES) {

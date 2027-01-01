@@ -144,6 +144,15 @@ async function getEssayContext(req, res, next) {
   } catch (error) { next(error); }
 }
 
+async function getMissionLearningContext(req, res, next) {
+  try {
+    res.json({ essayContext: await essayContextService.getEssayContext({
+      actorId: req.user.id, actorRole: "student", missionId: req.params.missionId,
+      missionLearningContext: true,
+    }) });
+  } catch (error) { next(error); }
+}
+
 async function getMissionWorkDraft(req, res, next) {
   try {
     const workDraft = await missionWorkDraftService.getMissionWorkDraft({
@@ -192,6 +201,7 @@ async function uploadMissionQuestionEvidence(req, res, next) {
       missionId: req.params.missionId,
       questionIndex: Number(req.params.questionIndex),
       file: req.file,
+      append: req.body?.append === "true",
     });
     res.status(201).json({ evidenceFile });
   } catch (error) {
@@ -206,6 +216,7 @@ async function removeMissionQuestionEvidence(req, res, next) {
       actorRole: "student",
       missionId: req.params.missionId,
       questionIndex: Number(req.params.questionIndex),
+      evidenceId: req.query.evidenceId,
     });
     res.json(result);
   } catch (error) {
@@ -375,6 +386,7 @@ module.exports = {
   completeSession,
   getMissionWorkDraft,
   getEssayContext,
+  getMissionLearningContext,
   saveMissionWorkDraft,
   listMissionQuestionEvidence,
   uploadMissionQuestionEvidence,

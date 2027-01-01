@@ -1,6 +1,6 @@
 /**
  * WHAT:
- * MissionWorkDraft stores one learner's unfinished Theory or Essay Builder work.
+ * MissionWorkDraft stores one learner's unfinished objective, Theory or Essay Builder work.
  * WHY:
  * Refreshes and later sessions must restore editable work without turning a
  * save action into scored, completed, or qualification evidence.
@@ -33,6 +33,19 @@ const blankSelectionSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const objectiveResponseSchema = new mongoose.Schema({
+  questionIndex: { type: Number, required: true, min: 0, max: 59 },
+  selectedIndex: { type: Number, required: true, min: 0, max: 3 },
+  answeredAt: { type: Date, default: null },
+}, { _id: false });
+
+const objectiveAttemptSchema = new mongoose.Schema({
+  attemptId: { type: String, required: true, trim: true, maxlength: 120 },
+  responses: { type: [objectiveResponseSchema], default: [] },
+  currentQuestionIndex: { type: Number, required: true, min: 0, max: 60 },
+  revision: { type: Number, min: 1, max: 2147483647 },
+}, { _id: false });
+
 const missionWorkDraftSchema = new mongoose.Schema(
   {
     studentId: {
@@ -55,9 +68,11 @@ const missionWorkDraftSchema = new mongoose.Schema(
     },
     missionType: {
       type: String,
-      enum: ["THEORY", "ESSAY_BUILDER"],
+      enum: ["QUESTIONS", "THEORY", "ESSAY_BUILDER"],
       required: true,
     },
+    // WHY: An objective snapshot is unscored work, not a result or audit event.
+    objectiveAttempt: { type: objectiveAttemptSchema, default: null },
     theoryResponses: {
       type: [theoryResponseSchema],
       default: [],
