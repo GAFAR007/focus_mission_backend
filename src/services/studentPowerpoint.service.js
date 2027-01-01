@@ -269,6 +269,9 @@ function drawSection(doc, item, pageNumber) {
     if (kind === 'tag') doc.roundedRect(1, 1, w - 2, h - 2, 4).fill('#DDE8FC');
     doc.font('Helvetica-Bold').fontSize(kind === 'title' ? 42 : kind === 'subtitle' ? 28 : 16)
       .fillColor(kind === 'title' ? COLORS.navy : COLORS.blue).text(text, kind === 'tag' ? 16 : 0, 10, { width: w - 24 });
+  } else if (kind === 'reference_link') {
+    // Same compact footer text, rendered as a clickable picture for unit copies.
+    doc.font('Helvetica').fontSize(12).fillColor(COLORS.blue).text(text, 2, 1, { width: w - 4, lineGap: 1 });
   } else if (kind === 'reference') {
     doc.roundedRect(1, 1, w - 2, h - 2, 20).fillAndStroke('#FFFFFF', COLORS.line);
     doc.font('Helvetica-Bold').fontSize(11).fillColor(COLORS.blue).text(label, 20, 14, { width: w - 40 });
@@ -315,6 +318,14 @@ function answerShape(answer, id, hyperlinkRel = null) {
 
 async function buildStudentPowerpoint(portfolio) {
   const slides = portfolioSlides(portfolio);
+  if (portfolio.imageReferences) {
+    for (const slide of slides) {
+      for (const reference of slide.references || []) slide.sections.push({
+        ...reference, name: reference.name.replace(/ \(editable\)$/,''), kind:'reference_link',
+      });
+      slide.references = [];
+    }
+  }
   const zip = new JSZip();
   const unique = [];
   const byHash = new Map();
@@ -423,8 +434,33 @@ async function exportOwnStudentPowerpoint({ studentId, resultPackageId }) {
     fileName: `${result.meta?.studentName || 'Student'}-${result.meta?.missionTitle || 'Result'}-Student-copy.pptx`.replace(/[^a-z0-9.-]+/gi, '-'), mimeType: MIME };
 }
 
+// Student-only combined export: no teacher draft/report loader, no caller-
+ // supplied student identity. Only the exact saved evidence for this unit.
+async function exportOwnUnitPowerpoint({ studentId, subjectId, unitId }) {
+  const {units,subjectName} = await require('./studentUnitResults.service').getOwnUnitResults({studentId,subjectId});
+  const unit = units.find(item => item.id === unitId);
+  if (!unit || !unit.powerpointResultIds.length) throw fail(404,'No saved Theory or Essay work is available for this unit.','STUDENT_COPY_UNAVAILABLE');
+  const reports = [];
+  let studentName = 'Student';
+  for (const resultPackageId of unit.powerpointResultIds) {
+    const result = await resultService.getResultPackageForStudent({studentId,resultPackageId});
+    if (!['THEORY','ESSAY_BUILDER'].includes(result.missionType)) continue;
+    const mission = await Mission.findOne({_id:result.missionId,studentId,subjectId,unitId,latestResultPackageId:resultPackageId,isArchived:{$ne:true},evidenceCurrentExcluded:{$ne:true},manualResultOnly:{$ne:true}}).select('questions taskCodes draftFormat latestResultPackageId questionReferences unitId subjectId').lean();
+    if (!mission) continue;
+    studentName = result.meta?.studentName || studentName;
+    const snapshot = {...result,meta:{...result.meta,taskCodes:result.meta?.taskCodes?.length ? result.meta.taskCodes : mission.taskCodes, subject:result.meta?.subject || subjectName}};
+    const portfolio = resultPortfolio(snapshot,mission,unit);
+    reports.push(...portfolio.reports);
+  }
+  if (!reports.length) throw fail(404,'No saved work is available for this unit.','STUDENT_COPY_UNAVAILABLE');
+  const ordered = sortCodes(reports.map(r=>r.taskCode));
+  reports.sort((a,b)=>ordered.indexOf(a.taskCode)-ordered.indexOf(b.taskCode));
+  const title = unit.unitNumber ? `Unit ${unit.unitNumber} - ${unit.title}` : unit.title;
+  return {bytes: await buildStudentPowerpoint({student:{name:studentName},reports,copyLabel:title,imageReferences:true}),
+    fileName:`${studentName}-${title}-Student-copy.pptx`.replace(/[^a-z0-9.-]+/gi,'-'),mimeType:MIME};
+}
 async function exportStudentPowerpoint(args) {
   const portfolio = await loadStudentPortfolio(args);
   return { bytes: await buildStudentPowerpoint({ ...portfolio, copyLabel: 'Student copy' }), fileName: `${portfolio.student.name}-Student-copy.pptx`.replace(/[^a-z0-9.-]+/gi, '-'), mimeType: MIME };
 }
-module.exports = { exportCriterionStudentPowerpoint, exportOwnStudentPowerpoint, resultPortfolio, MIME, sortCodes, splitText, learnFirstText, feedbackSection, portfolioSlides, loadStudentPortfolio, buildStudentPowerpoint, exportStudentPowerpoint };
+module.exports = { exportOwnUnitPowerpoint, exportCriterionStudentPowerpoint, exportOwnStudentPowerpoint, resultPortfolio, MIME, sortCodes, splitText, learnFirstText, feedbackSection, portfolioSlides, loadStudentPortfolio, buildStudentPowerpoint, exportStudentPowerpoint };

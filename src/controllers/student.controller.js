@@ -51,6 +51,22 @@ async function getSubjectReport(req, res, next) {
   }
 }
 
+async function getOwnUnitResults(req,res,next) {
+  try {
+    res.setHeader('Cache-Control','private, no-store');
+    res.json(await require('../services/studentUnitResults.service').getOwnUnitResults({studentId:req.user.id,subjectId:req.params.subjectId}));
+  } catch (error) { next(error); }
+}
+async function exportOwnUnitPowerpoint(req,res,next) {
+  try {
+    const exported = await studentPowerpointService.exportOwnUnitPowerpoint({studentId:req.user.id,subjectId:req.params.subjectId,unitId:req.params.unitId});
+    res.setHeader('Content-Type',exported.mimeType);
+    res.setHeader('Content-Disposition',`attachment; filename="${exported.fileName}"`);
+    res.setHeader('Cache-Control','private, no-store');
+    res.send(exported.bytes);
+  } catch (error) { next(error); }
+}
+
 async function exportOwnStudentPowerpoint(req, res, next) {
   try {
     const exported = await studentPowerpointService.exportOwnStudentPowerpoint({
@@ -332,6 +348,8 @@ async function removeQuestionReference(req, res, next) {
 }
 
 module.exports = {
+  getOwnUnitResults,
+  exportOwnUnitPowerpoint,
   exportOwnStudentPowerpoint,
   getQuestionReference, addQuestionReference, removeQuestionReference,
   getDashboard,

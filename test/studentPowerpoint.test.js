@@ -323,6 +323,36 @@ test('authenticated export isolates assigned students, subjects, schools and uni
       }
       assert.deepEqual(await scoped(async()=>({users:await User.find().lean(),missions:await Mission.find().lean(),results:await ResultPackage.find().lean()})),before);
     });
+    await t.test('student unit exports stay self-only and never combine identical P1 codes',async()=>{
+      const eleven=await scoped(()=>Mission.findOne({title:'Unit 11 essay'}).lean());
+      const twelve=await scoped(()=>Mission.findOne({title:'Unit 12 theory'}).lean());
+      async function own(path,user) {
+        return fetch(`http://127.0.0.1:${server.address().port}/api/student/subjects/${eleven.subjectId}/${path}`,{headers:user?{Authorization:`Bearer ${jwt.sign({sub:String(user._id),role:user.role},process.env.JWT_SECRET||'development-secret')}`}:{}});
+      }
+      const index=await own('results-units',f.student);
+      assert.equal(index.status,200,await index.clone().text());
+      const {units}=await index.json();
+      assert.deepEqual(units.find(u=>u.unitNumber===11).criteria.map(c=>c.code),['P1','P2','P3','P4','P5','P6','P7','M1','M2','M3','D1','D2']);
+      assert.deepEqual(units.find(u=>u.unitNumber===12).criteria.map(c=>c.code),['P1']);
+      assert.ok(units.find(u=>u.unitNumber===11).resultIds.includes(String(eleven.latestResultPackageId)));
+      assert.ok(!units.find(u=>u.unitNumber===11).resultIds.includes(String(twelve.latestResultPackageId)));
+      for(const [mission,expected,excluded] of [[eleven,'Exact Unit 11 student answer.','Exact Unit 12 student answer.'],[twelve,'Original theory answer 1','Exact Unit 11 student answer.']]){
+        const path=`units/${mission.unitId}/student-copy.pptx`;
+        const response=await own(path,f.student);
+        assert.equal(response.status,200,await response.clone().text());
+        assert.match(response.headers.get('cache-control'),/no-store/);
+        const zip=await JSZip.loadAsync(Buffer.from(await response.arrayBuffer()));
+        const text=(await Promise.all(Object.keys(zip.files).filter(name=>/^ppt\/slides\/slide\d+\.xml$/.test(name)).map(name=>zip.file(name).async('string')))).join('');
+        assert.ok(text.includes(expected));assert.ok(!text.includes(excluded));
+        assert.ok(text.includes('My improved answer (editable)'));assert.ok(text.includes('Student answer (editable)'));
+        assert.ok(!text.includes('(editable) (editable)'));
+        // Only student answers and improvement fields remain native text;
+        // references stay clickable image sections.
+        assert.ok(!/Reference:[^"]*\(editable\)/.test(text));
+        for(const [user,status] of [[null,401],[f.other,404],[foreignStudent,404],[f.teacher,403]]) assert.equal((await own(path,user)).status,status);
+      }
+      assert.deepEqual(await scoped(async()=>({users:await User.find().lean(),missions:await Mission.find().lean(),results:await ResultPackage.find().lean()})),before);
+    });
     await t.test('pending redo exports a status PDF and excludes older answers and uploads',async()=>{
       await scoped(async()=>{
         const old=await Mission.findOne({draftFormat:'THEORY'}).lean();

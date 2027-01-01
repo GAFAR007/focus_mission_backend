@@ -79,6 +79,14 @@ router.get(
   studentController.getSubjectReport,
 );
 
+// Self-only unit navigation and combined editable student copy.
+router.get('/subjects/:subjectId/results-units', [
+  authorizeRoles('student'), param('subjectId').isMongoId(), validateRequest,
+], studentController.getOwnUnitResults);
+router.get('/subjects/:subjectId/units/:unitId/student-copy.pptx', [
+  authorizeRoles('student'), param('subjectId').isMongoId(), param('unitId').isMongoId(), validateRequest,
+], studentController.exportOwnUnitPowerpoint);
+
 // WHY: Student copies are authorized against the logged-in result owner.
 router.get('/results/:resultPackageId/student-copy.pptx', [
   authorizeRoles('student'), param('resultPackageId').isMongoId(), validateRequest,
