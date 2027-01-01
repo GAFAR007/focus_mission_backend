@@ -4349,10 +4349,16 @@ async function getResultPackageForStudent({
 
   // WHY: Student result reports are read-only and do not need delivery history,
   // so we return the shared serialized package shape with an empty send log list.
-  return serializeResultPackageWithCertification(
-    resultPackage,
-    [],
-  );
+  const report = await serializeResultPackageWithCertification(resultPackage, []);
+  // WHY: The result is already verified as belonging to this student. Append
+  // only minimal aggregate retry counts without altering the saved evidence.
+  try {
+    const analytics = await require('./studentResultAttemptAnalytics.service').studentResultAttemptAnalytics(resultPackage);
+    return { ...report, evidence: { ...report.evidence, studentAttemptAnalytics: analytics } };
+  } catch (_) {
+    // An unavailable historical audit must never prevent opening the result.
+    return { ...report, evidence: { ...report.evidence, studentAttemptAnalytics: { available: false, note: 'Attempt history is temporarily unavailable.' } } };
+  }
 }
 
 async function scoreTheoryResultPackage({
