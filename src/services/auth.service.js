@@ -244,6 +244,23 @@ function serializeUser(user) {
   };
 }
 
+// The gated directory may expose only a curated avatar, never a personal
+// photo, arbitrary host, or user-controlled tracking URL. Use the saved preset.
+function quickFillAvatar(seed) {
+  const boys = new Map([["Ethan","short05"],["Marcus","short09"],["Noah","short02"],["Daniel","short12"],["Finn","short15"]]);
+  const girls = new Set(["Riley","Avery","Layla","Maya","Zoe"]);
+  if (!boys.has(seed) && !girls.has(seed)) return "";
+  const url = new URL("https://api.dicebear.com/9.x/adventurer/png");
+  url.searchParams.set("seed", seed);
+  url.searchParams.set("size", "128");
+  if (boys.has(seed)) {
+    url.searchParams.set("hair", boys.get(seed));
+    url.searchParams.set("earringsProbability", "0");
+    url.searchParams.set("glassesProbability", "0");
+  }
+  return url.toString();
+}
+
 function serializeDemoAccount(user) {
   const subjectSpecialties = normalizeTeacherSubjectSpecialties({
     primarySubjectSpecialty: user?.subjectSpecialty,
@@ -252,6 +269,7 @@ function serializeDemoAccount(user) {
 
   return {
     name: String(user.name || ""),
+    avatar: quickFillAvatar(user.avatarSeed),
     email: String(user.email || ""),
     role: String(user.role || ""),
     subject: subjectSpecialties.length === 0 ? "" : subjectSpecialties[0],
@@ -457,7 +475,7 @@ async function listDemoAccounts({ role, accessGroup }) {
   })
     .sort({ isPlaceholder: 1, name: 1, email: 1 })
     .limit(PUBLIC_DEMO_ACCOUNT_LIMIT)
-    .select("name email role subjectSpecialty subjectSpecialties isPlaceholder")
+    .select("name email role subjectSpecialty subjectSpecialties isPlaceholder avatarSeed")
     .lean();
 
   // WHY: An authorised Quick Fill list exposes only the fields needed for
