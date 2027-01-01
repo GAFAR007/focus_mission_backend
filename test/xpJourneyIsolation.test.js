@@ -168,6 +168,42 @@ test('school migration, award idempotency, privacy and HTTP isolation', { skip: 
         assert.equal(ledger[0].total, (await User.findById(learner._id)).xp);
       });
     });
+    await t.test('unit and criterion rankings never mix repeated task codes, schools or ambiguous XP', async () => {
+      const another = await runInSchool(b._id, async () => mongoose.model('Unit').create({subjectId:subjectB._id,title:'Private unit',unitNumber:11, reportTaskCodes:['P1']}));
+      await runInSchool(a._id, async () => {
+        const subject = await Subject.create({name:'Ranking Business',icon:'book'});
+        const Unit = mongoose.model('Unit'), Mission=mongoose.model('Mission'), ResultPackage=mongoose.model('ResultPackage');
+        const one = await Unit.create({subjectId:subject._id,title:'Online',unitNumber:11,reportTaskCodes:['P1','P2']});
+        const two = await Unit.create({subjectId:subject._id,title:'Marketing',unitNumber:12,reportTaskCodes:['P1','M1']});
+        const learner = await create('Ranking Learner');
+        const peer = await create('Ranking Peer');
+        async function record(student,unit,taskCodes,total,now=new Date()) {
+          const m=await Mission.create({studentId:student._id,subjectId:subject._id,unitId:unit._id,createdBy:staff._id,title:'Ranking mission',sessionType:'morning',draftFormat:'QUESTIONS',status:'published',taskCodes,questions:[{prompt:'Question',options:['A','B','C','D'],correctIndex:0}]});
+          const r=await ResultPackage.create({studentId:student._id,subjectId:subject._id,missionId:m._id,missionType:'QUESTIONS',meta:{studentName:student.name,studentId:String(student._id),missionTitle:'Ranking mission',submitTime:now,taskCodes}});
+          await xp.transactional(()=>xp.applyXp({studentId:student._id,sourceType:'result',sourceId:String(r._id),total,now}))();
+          return r;
+        }
+        await record(learner,one,['P1'],20);
+        await record(learner,one,['P1','P2'],10);
+        await record(learner,two,['P1'],60);
+        await record(peer,one,['P1'],40);
+        await record(peer,one,['P1'],15,new Date('2025-01-01'));
+        await record(peer,two,['M1'],100);
+        const unit=await xp.leaderboard({userId:learner._id,unitId:String(one._id)});
+        assert.deepEqual(unit.entries.map(r=>r.scopedXp),[55,30]);
+        assert.equal(unit.myRank,2);
+        assert.deepEqual(unit.units.find(u=>u.id===String(two._id)).criteria,['P1','M1']);
+        assert.ok(unit.entries.every(r=>!r.name.includes('OtherSchool')&&!('id' in r)&&r.totalXp===0));
+        const criterion=await xp.leaderboard({userId:learner._id,unitId:String(one._id),criterion:'P1'});
+        assert.deepEqual(criterion.entries.map(r=>r.scopedXp),[55,20]);
+        const recent=await xp.leaderboard({userId:learner._id,unitId:String(one._id),criterion:'P1',period:'weekly'});
+        assert.deepEqual(recent.entries.map(r=>r.scopedXp),[40,20]);
+        const other=await xp.leaderboard({userId:learner._id,unitId:String(two._id),criterion:'P1'});
+        assert.deepEqual(other.entries.map(r=>r.scopedXp),[60]);
+        await assert.rejects(xp.leaderboard({userId:learner._id,unitId:String(another._id)}),{statusCode:404});
+        await assert.rejects(xp.leaderboard({userId:learner._id,unitId:String(one._id),criterion:'M1'}),{statusCode:404});
+      });
+    });
     server = require('../src/app').listen(0, '127.0.0.1');
     await new Promise(resolve => server.once('listening', resolve));
     const base = `http://127.0.0.1:${server.address().port}/api`;
