@@ -31,7 +31,26 @@ async function startServer() {
   }
   startResultEmailRetryWorker();
 
-  app.listen(PORT, () => {
+  // Owner-authorized, single-school pilot. An emergency environment switch
+  // disables Cash Quest without disabling teaching/learning or changing data.
+  const server = require("node:http").createServer(app);
+  if ((process.env.NODE_ENV === "production" || process.env.RENDER) && process.env.CASH_QUEST_ENABLED !== "false") {
+    try {
+      const school=await require("./src/services/school.service").currentSchool();
+      const allowlist=[String(school._id)];
+      const origins=String(process.env.CLIENT_ORIGIN||"").split(",").map(s=>s.trim()).filter(Boolean).map(s=>new URL(s).origin);
+      if(!origins.length)throw new Error("Cash Quest requires explicit frontend origins.");
+      // Ensure the completed-only 30-day retention index exists before access.
+      await require("./src/models/CashQuestMatch").createIndexes();
+      await require("./src/models/CashQuestTeacherPin").createIndexes();
+      const runtime=require("./src/services/cashQuest/runtime.cjs").makeRuntime(server,{origins,autoEnd:true});
+      app.locals.cashQuestRouter=require("./src/routes/cashQuest.routes")(runtime,{schools:allowlist});
+      console.log("Cash Quest school pilot available (six seats; completed games expire after 30 days).");
+    } catch(error) {
+      console.error("Cash Quest remains unavailable; learning routes continue.",error.name);
+    }
+  }
+  server.listen(PORT, () => {
     console.log(`Focus Mission backend listening on port ${PORT}`);
   });
 }

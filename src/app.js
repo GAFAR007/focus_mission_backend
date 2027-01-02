@@ -87,6 +87,10 @@ app.use("/api/teacher/missions", express.json({ limit: "10mb" }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 
+app.use("/api/cash-quest", require("./middleware/school.middleware").publicSchool, (req,res,next) => {
+  if (!app.locals.cashQuestRouter) return res.status(404).json({message:"Game unavailable."});
+  return app.locals.cashQuestRouter(req,res,next);
+});
 app.use("/api", require("./middleware/school.middleware").publicSchool, routes);
 
 app.use(notFoundHandler);

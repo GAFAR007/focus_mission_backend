@@ -1,0 +1,23 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),crypto=require('node:crypto'),http=require('node:http'),mongoose=require('mongoose'),bcrypt=require('bcryptjs');
+process.env.NODE_ENV='test';process.env.LOG_LOGIN_TOKEN='false';process.env.JWT_SECRET=crypto.randomBytes(32).toString('hex');
+const app=require('../src/app'),School=require('../src/models/School'),User=require('../src/models/User'),{runInSchool}=require('../src/utils/schoolScope'),{makeRuntime}=require('../src/services/cashQuest/runtime.cjs'),routes=require('../src/routes/cashQuest.routes');
+test('release gate disabled by default, school allowlist and six seats',{skip:!process.env.CQ_TEST_MONGO_URI},async t=>{
+ const uri=process.env.CQ_TEST_MONGO_URI;assert.match(uri,/^mongodb:\/\/127\.0\.0\.1:\d+\//);
+ const dbName='cashquest_gate_'+Date.now();await mongoose.connect(uri,{dbName});
+ const server=http.createServer(app);let runtime;await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port;
+ t.after(async()=>{await runtime?.close();await new Promise(r=>server.close(r));assert.equal(mongoose.connection.name,dbName);await mongoose.connection.dropDatabase();await mongoose.disconnect()});
+ const pass='Fictional-Only-2027!',hash=await bcrypt.hash(pass,5),school=await School.create({name:'Local gate A',xpTrackingStartedAt:new Date()}),other=await School.create({name:'Local gate B',xpTrackingStartedAt:new Date()});
+ const make=(s,i,role,extra={})=>runInSchool(s._id,()=>User.create({name:'Fixture '+i,email:i+'@gate.invalid',role,passwordHash:hash,xp:14,...extra}));
+ const pupils=await Promise.all(Array.from({length:7},(_,i)=>make(school,'p'+i,'student'))),teacher=await make(school,'teacher','teacher',{assignedStudents:pupils.map(p=>p._id)}),foreign=await make(other,'foreign','student');
+ const req=async(path,token,method='GET',body)=>{const r=await fetch(base+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});return{status:r.status,data:await r.json()}};
+ const login=async u=>{const r=await req('/api/auth/login',null,'POST',{email:u.email,password:pass});assert.equal(r.status,200);return r.data.token};
+ const [tt,ta,tf]=await Promise.all([teacher,pupils[0],foreign].map(login));
+ assert.equal((await req('/api/cash-quest/rooms',ta)).status,404);
+ runtime=makeRuntime(server,{origins:[]});app.locals.cashQuestRouter=routes(runtime,{schools:[String(school._id)]});
+ assert.equal((await req('/api/cash-quest/rooms',tf)).status,404);assert.equal((await req('/api/cash-quest/availability',tf)).status,404);assert.equal((await req('/api/cash-quest/availability',ta)).data.available,true);
+ assert.equal((await req('/api/cash-quest/rooms',tt,'POST',{studentIds:pupils.map(p=>String(p._id))})).status,400);
+ const valid=await req('/api/cash-quest/rooms',tt,'POST',{studentIds:pupils.slice(0,6).map(p=>String(p._id))});assert.equal(valid.status,200);assert.equal(valid.data.studentNames.length,6);
+ assert.equal((await req('/api/cash-quest/rooms',ta)).data.length,1);
+ const denied=await req('/api/cash-quest/rooms/'+valid.data.roomId+'/ticket',tf,'POST');assert.equal(denied.status,404);
+});
