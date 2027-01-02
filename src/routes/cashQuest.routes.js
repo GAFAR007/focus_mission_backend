@@ -8,7 +8,9 @@ const express=require('express');const {protect,authorizeSourceRoles}=require('.
 const route=fn=>async(req,res,next)=>{try{res.set('Cache-Control','no-store');res.json(await fn(req))}catch(e){next(e)}};
 function cashQuestRoutes(runtime,{schools=null}={}){const r=express.Router();r.use(protect);
  if(schools)r.use((req,res,next)=>schools.includes(String(req.user.schoolId))?next():res.status(404).json({message:"Game unavailable."}));
- r.get('/availability',authorizeSourceRoles('student','teacher','management'),route(()=>({available:true})));
+ r.get('/availability',authorizeSourceRoles('student','teacher','management'),route(req=>service.availability(req.user)));
+ r.get('/access/:studentId',authorizeSourceRoles('teacher','management'),route(req=>service.studentAccess(req.user,req.params.studentId)));
+ r.patch('/access/:studentId',authorizeSourceRoles('teacher','management'),route(req=>service.setAccess(req.user,req.params.studentId,req.body?.enabled)));
  r.post('/rooms',authorizeSourceRoles('teacher','management'),route(req=>service.createRoom(req.user,req.body?.studentIds)));
  r.get('/rooms',authorizeSourceRoles('student','teacher','management'),route(req=>service.listRooms(req.user)));
  r.put('/teacher-pin',authorizeSourceRoles('teacher','management'),route(req=>service.setPin(req.user,req.body?.pin)));

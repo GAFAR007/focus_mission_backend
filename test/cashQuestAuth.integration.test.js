@@ -33,6 +33,10 @@ test('Focus Mission login, school isolation, secure seats, PIN and restart persi
  assert.equal((await req(ctx,'/api/cash-quest/rooms',{token:tt,method:'POST',body:{studentIds:[String(a._id),String(foreign._id)]}})).status,403);
  assert.equal((await req(ctx,'/api/cash-quest/teacher-pin',{token:ta,method:'PUT',body:{pin:'5821'}})).status,403);
  assert.equal((await req(ctx,'/api/cash-quest/teacher-pin',{token:tt,method:'PUT',body:{pin:'5821'}})).status,200);
+ for(const pupil of [a,b])assert.equal((await req(ctx,'/api/cash-quest/access/'+pupil._id,{token:tt,method:'PATCH',body:{enabled:true}})).status,200);
+ await runInSchool(s._id,()=>require('../src/models/CashQuestAccess').create({studentId:c._id,updatedBy:assigned._id,enabled:true}));
+ // Enable foreign fixture through its own teacher-free school-scoped fixture, only for the existing isolation assertion.
+ await runInSchool(s2._id,()=>require('../src/models/CashQuestAccess').create({studentId:foreign._id,updatedBy:foreign._id,enabled:true}));
  let created=await req(ctx,'/api/cash-quest/rooms',{token:tt,method:'POST',body:{studentIds:[String(a._id),String(b._id)]}});assert.equal(created.status,200,JSON.stringify(created.data));const room=created.data.roomId;
  assert.equal((await req(ctx,'/api/cash-quest/rooms',{token:ta})).data.length,1);assert.equal((await req(ctx,'/api/cash-quest/rooms',{token:tc})).data.length,0);assert.equal((await req(ctx,'/api/cash-quest/rooms',{token:tf})).data.length,0);
  for(const token of [tc,tf,tt])assert([403,404].includes((await req(ctx,'/api/cash-quest/rooms/'+room+'/ticket',{token,method:'POST'})).status));
@@ -41,6 +45,13 @@ test('Focus Mission login, school isolation, secure seats, PIN and restart persi
  console.log('ticket replay denied');assert.equal((await actions(sb,'unauthorized-roll-1',0,'setupRoll')).code,'NOT_ALLOWED');
  assert((await actions(sa,'starting-order-01',0,'setupRoll')).ok);let qa=await sa.wait(x=>x.type==='gameState'&&x.version===1),qb=await sb.wait(x=>x.type==='gameState'&&x.version===1);assert.deepEqual(qa.game.dice,qb.game.dice);assert.equal(qb.game.turn,1);
  console.log('first authoritative action verified');let persisted=await runInSchool(s._id,()=>Match.findOne({roomId:room}).lean());assert.equal(persisted.matchVersion,1);assert(!await runInSchool(s2._id,()=>Match.findOne({roomId:room}).lean()));assert.equal(await service.claim({schoolId:String(s._id),roomId:room},'competing-runtime'),null);
+ const outstanding=await ticket(ctx,ta,room),lockedClose=closed(sa.ws);
+ assert.equal((await req(ctx,'/api/cash-quest/access/'+a._id,{token:tt,method:'PATCH',body:{enabled:false}})).status,200);
+ sa.ws.send(JSON.stringify({type:'gameAction',command:{id:'locked-attempt',version:1,action:'withdraw',args:{pin:'5821'}}}));assert.equal(await lockedClose,1008);
+ const stale=await open(ctx.base.replace('http','ws')+'/cash-quest/socket');sockets.push(stale);const staleClose=closed(stale.ws);stale.ws.send(JSON.stringify({type:'join',...outstanding}));assert.equal(await staleClose,1013);
+ assert.equal((await req(ctx,'/api/cash-quest/rooms/'+room+'/ticket',{token:ta,method:'POST'})).status,403);
+ assert.equal((await req(ctx,'/api/cash-quest/access/'+a._id,{token:tt,method:'PATCH',body:{enabled:true}})).status,200);
+ sa=await join(ctx,await ticket(ctx,ta,room));sockets.push(sa);assert.equal(sa.state.version,1);assert.equal(sa.state.game.players[0].cash,1500);
  assert.equal((await actions(sa,'wrong-pin-001',1,'withdraw',{pin:'1111'})).code,'PIN_REJECTED');
  assert((await actions(sa,'correct-pin-001',1,'withdraw',{pin:'5821'})).ok);qa=await sa.wait(x=>x.type==='gameState'&&x.version===2);qb=await sb.wait(x=>x.type==='gameState'&&x.version===2);assert(qa.game.players[0].botReplacement);assert.equal(qa.game.players[0].cash,1500);
  assert((await actions(sa,'rejoin-pin-001',2,'rejoin',{pin:'5821'})).ok);qa=await sa.wait(x=>x.type==='gameState'&&x.version===3);await sb.wait(x=>x.type==='gameState'&&x.version===3);assert.equal(qa.game.players[0].rejoinAfterTurn,1);

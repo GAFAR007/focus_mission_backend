@@ -18,6 +18,7 @@ test('30 authenticated clients across five durable Mongo rooms',{skip:!uri},asyn
  async function req(path,token,method='GET',body){const r=await fetch(base+path,{method,headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});let data=await r.json();assert.equal(r.status,200,JSON.stringify(data));return data}
  async function login(u){return(await req('/api/auth/login',null,'POST',{email:u.email,password:pass})).token}
  const managerToken=await login(management);const tokens=[];for(let i=0;i<30;i+=5)tokens.push(...await Promise.all(students.slice(i,i+5).map(login)));
+ for(const pupil of students)await req('/api/cash-quest/access/'+pupil._id,managerToken,'PATCH',{enabled:true});
  const metrics={ack:[],all:[],actions:0};
  function connect(roomId,token){return new Promise(async(resolve,reject)=>{try{const ticket=await req('/api/cash-quest/rooms/'+roomId+'/ticket',token,'POST');const ws=new WebSocket(base.replace('http','ws')+'/cash-quest/socket'),inbox=[],waiters=[];let latest;
  const c={ws,get latest(){return latest},wait:check=>new Promise((r,j)=>{const f=()=>{const i=inbox.findIndex(check);if(i>=0){clearTimeout(timer);waiters.splice(waiters.indexOf(f),1);r(inbox.splice(i,1)[0])}};const timer=setTimeout(()=>{waiters.splice(waiters.indexOf(f),1);j(Error('socket timeout'))},6000);waiters.push(f);f()})};clients.push(c);

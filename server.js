@@ -43,6 +43,7 @@ async function startServer() {
       // Ensure the completed-only 30-day retention index exists before access.
       await require("./src/models/CashQuestMatch").createIndexes();
       await require("./src/models/CashQuestTeacherPin").createIndexes();
+      await require("./src/models/CashQuestAccess").createIndexes();
       const runtime=require("./src/services/cashQuest/runtime.cjs").makeRuntime(server,{origins,autoEnd:true});
       app.locals.cashQuestRouter=require("./src/routes/cashQuest.routes")(runtime,{schools:allowlist});
       console.log("Cash Quest school pilot available (six seats; completed games expire after 30 days).");
